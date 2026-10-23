@@ -1,5 +1,26 @@
 # Alien Shooter — native (SDL2) and web (WebAssembly) port
 
+> **For research and educational purposes only.** This project studies static recompilation of legacy x86
+> Windows games and their preservation on modern platforms. It is not affiliated with or endorsed by the
+> game's developer or publisher, contains no game data or game code, and requires your own legitimately
+> purchased copy of the game. Do not use it to distribute, host or share the game.
+
+## Summary
+
+This project ports the 2004 Windows game *Alien Shooter* (MSVC6, Direct3D 8, DirectSound) to run natively on
+SDL2 and in a web browser via WebAssembly, without the original source code:
+
+- **Static recompilation:** IDA Pro analyses the original `AlienShooter.exe`, and a Python recompiler translates
+  every x86 function (about 166,000 instructions in 1,768 functions) into portable C, with register and flag
+  emulation, an x87 FPU model and indirect-call dispatch.
+- **Platform layer:** a shim layer reimplements the Windows APIs the game uses on top of SDL2: files and heap
+  (KERNEL32), window and input (USER32), registry, Direct3D 8 (on OpenGL ES 2 / WebGL) and DirectSound (a
+  software mixer).
+- **Web build:** Emscripten compiles the same C to WebAssembly. The game's main loop is hooked so the browser
+  drives one frame per animation frame, and saves persist in IndexedDB.
+- **Result:** menus, the shop and gameplay run natively and in the browser, using the game's original data files
+  unchanged from the user's own install.
+
 > **For research and educational purposes only.** This is a non-commercial study of static binary
 > recompilation and API emulation. It is not affiliated with or endorsed by Sigma Team or GOG. It contains no
 > game data or game code, and using it requires your own legitimately purchased copy of the game.
