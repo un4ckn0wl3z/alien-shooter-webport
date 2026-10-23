@@ -1,8 +1,32 @@
 # Alien Shooter — native (SDL2) and web (WebAssembly) port
 
-This folder ports the GOG release of *Alien Shooter* (`../AlienShooter.exe`, MSVC6, 2004, Direct3D 8 / DirectSound) to
-portable C on SDL2, and from there to WebAssembly. It needs your own installed copy of the game: the code is generated
-from your `AlienShooter.exe`, and the game data is read from your install, unchanged.
+> **For research and educational purposes only.** This is a non-commercial study of static binary
+> recompilation and API emulation. It is not affiliated with or endorsed by Sigma Team or GOG. It contains no
+> game data or game code, and using it requires your own legitimately purchased copy of the game.
+
+## Summary
+
+A research port of the 2004 PC game *Alien Shooter* that runs natively on SDL2 and in a web browser via
+WebAssembly, without the original source code.
+
+- **Static recompilation.** A Python recompiler translates the game's 32-bit x86 machine code (MSVC6, about
+  166,000 instructions in 1,768 functions) into portable C. Registers become C locals, CPU flags are computed
+  only where they're read, and the x87 FPU is emulated. Guest memory is one flat array.
+- **API emulation layer.** The Win32, Direct3D 8 and DirectSound calls the game makes are reimplemented on
+  SDL2: Direct3D 8 runs on OpenGL ES 2 / WebGL (fixed-function stages become generated shaders), DirectSound
+  becomes a software mixer, and files, registry and input are emulated.
+- **Two targets from one codebase.** A native Windows build (MinGW + SDL2) and an Emscripten build that runs in
+  the browser, with saves kept in IndexedDB. The game's main loop is hooked so the browser drives frames
+  without Asyncify.
+- **Bring your own game.** The code is generated from, and the assets are loaded from, the user's own install.
+  None of it is stored in this repository.
+
+Status: logos, menus, shop and the first level play correctly natively and in Chromium. Later levels, the
+expansions and save/load round trips are not yet fully tested.
+
+This folder ports the GOG release (`../AlienShooter.exe`, MSVC6, 2004, Direct3D 8 / DirectSound). It needs
+your own installed copy of the game: the code is generated from your `AlienShooter.exe`, and the game data is
+read from your install, unchanged.
 
 ## You need your own copy of the game
 
