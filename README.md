@@ -116,6 +116,19 @@ python -m http.server 8080 --directory build_web/out
 
 Then open http://localhost:8080 and click to play. Saves, settings and high scores persist in the browser's IndexedDB.
 
+## Languages (Thai / English)
+
+The port can show the game in Thai. Choose the language on the web start page (เล่นภาษาไทย / Play in English;
+the choice is remembered), or natively from the picker shown on first start; `--lang th` / `--lang en` override it.
+
+- Thai text is stored as single-byte TIS-620, which the engine passes through unchanged. `src/thai.c` hooks the
+  text renderer's glyph call (`0x448f4d`) and draws Thai characters from `fonts/Kanit-Bold.ttf` (SIL Open Font
+  License, see `fonts/OFL.txt`) with `third_src/stb_truetype.h`. Each glyph is coloured with the game font's own
+  gradient, and vowel and tone marks stack over the previous letter.
+- Translated files form an overlay (`lang/th/`) read before the game's own `strings.ini` and `Text/*.txt`.
+  The translations are derived from the game's text, so they are not in this repository. Write them in
+  `lang/th_texts.py` (UTF-8 tables `STRINGS_INI` and `TEXTS`) and run `python lang/make_th.py` to build `lang/th/`.
+
 ## Debugging aids
 
 - `port.log` (or the browser console) shows the shim log, unimplemented calls and the `perf:` frame-time and heap lines.

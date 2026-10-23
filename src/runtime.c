@@ -241,6 +241,22 @@ void call_ind(uint32_t a) {
     host_fatal("indirect call to unknown address %08x", a);
 }
 
+// call a guest __thiscall method (this in ecx, args on stack); returns eax
+uint32_t guest_call_this(uint32_t fn, uint32_t self, int nargs, ...) {
+    uint32_t args[16];
+    va_list ap; va_start(ap, nargs);
+    for (int i = 0; i < nargs; i++) args[i] = va_arg(ap, uint32_t);
+    va_end(ap);
+    Regs save = R;
+    for (int i = nargs - 1; i >= 0; i--) { R.esp -= 4; W32(R.esp, args[i]); }
+    R.esp -= 4; W32(R.esp, RET_MAGIC);
+    R.ecx = self;
+    call_ind(fn);
+    uint32_t ret = R.eax;
+    R.esp = save.esp; R.ebx = save.ebx; R.esi = save.esi; R.edi = save.edi; R.ebp = save.ebp;
+    return ret;
+}
+
 // call guest function (stdcall or cdecl) from host; returns eax
 uint32_t guest_call(uint32_t fn, int nargs, ...) {
     uint32_t args[16];

@@ -150,7 +150,9 @@ static void handle_event(SDL_Event e) {
 #endif
                 if (e.key.repeat) lp |= 1u << 30;
                 post(vk == 0x12 ? 0x104 : 0x100, vk, lp);
-                if (vk == 0x0D || vk == 0x08 || vk == 0x1B || vk == 0x09) post(0x102, vk, lp);
+                // keys whose WM_CHAR comes from the key itself; Space is here because browsers don't deliver
+                // a text event for it when the page blocks the key's default action (scrolling)
+                if (vk == 0x0D || vk == 0x08 || vk == 0x1B || vk == 0x09 || vk == 0x20) post(0x102, vk, lp);
             } else {
                 post(vk == 0x12 ? 0x105 : 0x101, vk, lp | 0xC0000000u);
             }
@@ -158,7 +160,7 @@ static void handle_event(SDL_Event e) {
         }
         case SDL_TEXTINPUT: {
             const unsigned char *t = (const unsigned char *)e.text.text;
-            for (; *t; t++) if (*t >= 32 && *t < 128) post(0x102, *t, 1);
+            for (; *t; t++) if (*t > 32 && *t < 128) post(0x102, *t, 1);   // Space is sent from SDL_KEYDOWN
             break;
         }
         case SDL_MOUSEMOTION:

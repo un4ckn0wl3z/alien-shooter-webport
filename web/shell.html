@@ -16,8 +16,10 @@
   #status { color: var(--muted); min-height: 1.4em; }
   #bar { width: min(360px, 80vw); height: 6px; background: var(--panel); border-radius: 3px; overflow: hidden; }
   #bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
-  #play { display: none; padding: 10px 28px; font-size: 16px; color: #0b0c0e; background: var(--accent);
-          border: 0; border-radius: 4px; cursor: pointer; font-weight: 600; }
+  #langs { display: none; gap: 12px; }
+  .play { padding: 10px 24px; font-size: 16px; color: var(--fg); background: var(--panel);
+          border: 1px solid #2a2e34; border-radius: 4px; cursor: pointer; font-weight: 600; }
+  .play.preferred { color: #0b0c0e; background: var(--accent); border-color: var(--accent); }
   #help { color: var(--muted); font-size: 12px; text-align: center; max-width: 520px; }
   #tools { position: fixed; right: 10px; bottom: 10px; display: flex; gap: 6px; opacity: .35; transition: opacity .2s; }
   #tools:hover { opacity: 1; }
@@ -32,7 +34,10 @@
   <h1>Alien Shooter</h1>
   <div id="bar"><div></div></div>
   <div id="status">Loading…</div>
-  <button id="play">Click to play</button>
+  <div id="langs">
+    <button class="play" data-lang="th">เล่นภาษาไทย</button>
+    <button class="play" data-lang="en">Play in English</button>
+  </div>
   <div id="help"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · left mouse fire · right mouse move ·
     <kbd>1</kbd>–<kbd>9</kbd> weapons · <kbd>F</kbd> flashlight · <kbd>Esc</kbd> menu. Saves are kept in this browser.</div>
 </div>
@@ -42,7 +47,13 @@
   var overlay = document.getElementById('overlay');
   var statusEl = document.getElementById('status');
   var barEl = document.querySelector('#bar > div');
-  var playBtn = document.getElementById('play');
+  var langsEl = document.getElementById('langs');
+  var ready = false;
+  function savedLang() { try { return localStorage.getItem('port_lang') || 'th'; } catch (e) { return 'th'; } }
+  document.querySelectorAll('.play').forEach(function (b) {
+    if (b.dataset.lang === savedLang()) b.classList.add('preferred');
+    b.addEventListener('click', function (e) { e.stopPropagation(); start(b.dataset.lang); });
+  });
 
   function fit() {
     var w = canvas.width || 640, h = canvas.height || 480;
@@ -65,28 +76,32 @@
     },
     onRuntimeInitialized: function () {
       barEl.style.width = '100%';
-      statusEl.textContent = 'Ready.';
-      playBtn.style.display = 'block';
+      statusEl.textContent = 'เลือกภาษา / Choose a language';
+      langsEl.style.display = 'flex';
+      ready = true;
     },
     onGameExit: function () {
       overlay.style.display = 'flex';
-      playBtn.style.display = 'none';
+      langsEl.style.display = 'none';
       statusEl.textContent = 'Game closed. Reload the page to play again.';
     },
     onAbort: function (what) {
       overlay.style.display = 'flex';
-      playBtn.style.display = 'none';
+      langsEl.style.display = 'none';
       statusEl.textContent = 'The game stopped: ' + what + ' (see the browser console).';
     }
   };
-  function start() {
-    if (playBtn.style.display !== 'block') return;
+  // The language is picked once per page load (reload the page to switch).
+  function start(lang) {
+    if (!ready) return;
+    ready = false;
+    try { localStorage.setItem('port_lang', lang); } catch (e) {}
     overlay.style.display = 'none';
     canvas.focus();
-    Module.callMain([]);
+    Module.callMain(['--lang', lang]);
     fit();
   }
-  overlay.addEventListener('click', start);
+  overlay.addEventListener('click', function () { start(savedLang()); });
   document.getElementById('fs').addEventListener('click', function () {
     (document.getElementById('stage').requestFullscreen || function () {}).call(document.getElementById('stage'));
   });

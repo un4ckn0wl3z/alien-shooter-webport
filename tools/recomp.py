@@ -44,7 +44,8 @@ HLE_BY_NAME = {
     '__setjmp3': 'hle_setjmp3', '_longjmp': 'hle_longjmp',
 }
 # HOOKS: guest instruction address -> (host function, resume address)
-HOOKS = {0x405003: ('host_tact_loop', 0x405012)}
+HOOKS = {0x405003: ('host_tact_loop', 0x405012),
+         0x448f4d: ('host_text_glyph', 0x448f50)}   # Thai text (src/thai.c)
 HLE = {}
 for f in D['funcs']:
     if f['name'] in HLE_BY_NAME:

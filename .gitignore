@@ -17,3 +17,8 @@ shot_*.png
 
 # Third-party binaries (download SDL2, see README)
 thirdparty/
+
+# Translations are derived from the game's text: keep them local (rebuild with lang/make_th.py)
+lang/th/
+lang/th_texts.py
+lang/th_text/

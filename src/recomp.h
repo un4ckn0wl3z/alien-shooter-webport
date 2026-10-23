@@ -95,5 +95,6 @@ void hle_acos(void); void hle_CIacos(void); void hle_ldexp(void); void hle_frexp
 void hle_memcpy(void); void hle_memset(void); void hle_strlen(void);
 void hle_setjmp3(void); void hle_longjmp(void);
 void host_tact_loop(void);
+void host_text_glyph(void);
 
 #include "rec_funcs.h"

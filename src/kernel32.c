@@ -18,6 +18,7 @@
 
 char g_game_dir[512] = ".";
 char g_save_dir[512] = "save";
+char g_lang_dir[512] = "";   // translation overlay (e.g. lang/th), read before the game files
 extern int g_fs_dirty;
 static uint32_t last_error;
 
@@ -80,6 +81,7 @@ int fs_resolve(const char *gp, char *out, int outsz, int for_write) {
         return resolve_in(g_save_dir, comps, n, out, outsz, 1);
     }
     if (resolve_in(g_save_dir, comps, n, out, outsz, 0)) return 1;
+    if (g_lang_dir[0] && resolve_in(g_lang_dir, comps, n, out, outsz, 0)) return 1;
     if (resolve_in(g_game_dir, comps, n, out, outsz, 0)) return 1;
     // not found: return a path in game dir anyway
     resolve_in(g_game_dir, comps, n, out, outsz, 0);

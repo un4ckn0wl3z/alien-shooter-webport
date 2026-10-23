@@ -22,7 +22,9 @@ ASSETS  = --preload-file $(GAME)/AlienShooter.exe@/game/AlienShooter.exe \
           --preload-file $(GAME)/Text@/game/Text \
           --preload-file $(GAME)/Vid@/game/Vid \
           --preload-file $(GAME)/Wav@/game/Wav \
-          --preload-file $(GAME)/cursores@/game/cursores
+          --preload-file $(GAME)/cursores@/game/cursores \
+          --preload-file lang/th@/lang/th \
+          --preload-file fonts/Kanit-Bold.ttf@/port/fonts/Kanit-Bold.ttf
 
 LDFLAGS = -O2 -sUSE_SDL=2 -sINITIAL_MEMORY=512MB -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=2GB \
           -sSTACK_SIZE=8MB -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sENVIRONMENT=web \

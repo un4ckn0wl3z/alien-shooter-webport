@@ -24,7 +24,7 @@ $(BUILD)/gen/%.o: gen/%.c src/recomp.h gen/rec_funcs.h
 	@mkdir -p $(BUILD)/gen
 	$(CC) $(GENFLAGS) -c $< -o $@
 
-$(BUILD)/src/%.o: src/%.c src/recomp.h src/host.h src/gl.h
+$(BUILD)/src/%.o: src/%.c src/recomp.h src/host.h src/gl.h third_src/stb_truetype.h
 	@mkdir -p $(BUILD)/src
 	$(CC) $(CFLAGS) -Wall -Wno-unused-function -Wno-misleading-indentation -c $< -o $@
 

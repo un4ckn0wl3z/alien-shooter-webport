@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
@@ -99,18 +102,93 @@ void host_tact_loop(void) {
 
 static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 
+// ---------------------------------------------------------------- language selection
+// "en" = original game text; any other code selects the translation overlay lang/<code> (Thai: "th").
+extern char g_lang_dir[512];
+
+static void lang_path(const char *code, char *out, size_t n) {
+    out[0] = 0;
+#ifdef __EMSCRIPTEN__
+    snprintf(out, n, "/lang/%s", code);
+#else
+    char *base = SDL_GetBasePath();
+    const char *roots[] = { base, ".", "..", "../.." };
+    for (size_t i = 0; i < sizeof roots / sizeof *roots; i++) {
+        if (!roots[i]) continue;
+        char p[1024]; snprintf(p, sizeof p, "%s/lang/%s/strings.ini", roots[i], code);
+        if (file_exists(p)) { snprintf(out, n, "%s/lang/%s", roots[i], code); break; }
+        snprintf(p, sizeof p, "%s/../lang/%s/strings.ini", roots[i], code);
+        if (file_exists(p)) { snprintf(out, n, "%s/../lang/%s", roots[i], code); break; }
+    }
+    SDL_free(base);
+#endif
+}
+
+static void lang_saved(char *code, size_t n, int write) {
+    char p[1024]; snprintf(p, sizeof p, "%s/language.txt", g_save_dir);
+    if (write) {
+#ifdef _WIN32
+        _mkdir(g_save_dir);
+#else
+        mkdir(g_save_dir, 0777);
+#endif
+        FILE *f = fopen(p, "w");
+        if (f) { fputs(code, f); fclose(f); g_fs_dirty = 1; }
+        return;
+    }
+    code[0] = 0;
+    FILE *f = fopen(p, "r");
+    if (f) { if (fgets(code, (int)n, f)) code[strcspn(code, "\r\n ")] = 0; fclose(f); }
+}
+
+static void choose_language(const char *arg) {
+    char code[32] = "";
+    if (arg && *arg) snprintf(code, sizeof code, "%s", arg);
+    else if (getenv("PORT_LANG")) snprintf(code, sizeof code, "%s", getenv("PORT_LANG"));
+    else lang_saved(code, sizeof code, 0);
+#ifndef __EMSCRIPTEN__
+    if (!code[0]) {
+        const SDL_MessageBoxButtonData buttons[] = {
+            { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "\xE0\xB8\xA0\xE0\xB8\xB2\xE0\xB8\xA9\xE0\xB8\xB2\xE0\xB9\x84\xE0\xB8\x97\xE0\xB8\xA2" },  // "ภาษาไทย"
+            { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "English" },
+        };
+        const SDL_MessageBoxData box = { SDL_MESSAGEBOX_INFORMATION, NULL, "Alien Shooter",
+            "\xE0\xB9\x80\xE0\xB8\xA5\xE0\xB8\xB7\xE0\xB8\xAD\xE0\xB8\x81\xE0\xB8\xA0\xE0\xB8\xB2\xE0\xB8\xA9\xE0\xB8\xB2 / Choose a language\n"
+            "(change later with --lang th or --lang en)", 2, buttons, NULL };   // "เลือกภาษา"
+        int id = 0;
+        if (SDL_ShowMessageBox(&box, &id) == 0) snprintf(code, sizeof code, "%s", id == 1 ? "th" : "en");
+        else snprintf(code, sizeof code, "en");
+    }
+#endif
+    if (!code[0]) snprintf(code, sizeof code, "en");
+    if (strcmp(code, "en")) {
+        if (strchr(code, '/') || strchr(code, '\\')) snprintf(g_lang_dir, sizeof g_lang_dir, "%s", code);   // explicit path
+        else lang_path(code, g_lang_dir, sizeof g_lang_dir);
+        if (!g_lang_dir[0]) host_log("language '%s' not found, using English\n", code);
+    }
+    lang_saved(code, sizeof code, 1);
+    host_log("language: %s (%s)\n", code, g_lang_dir[0] ? g_lang_dir : "original text");
+}
+
 int main(int argc, char **argv) {
+    // options: --lang <code>; positional: [game dir] [save dir]
+    const char *lang_arg = NULL, *pos[2] = { NULL, NULL };
+    int npos = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--lang") && i + 1 < argc) lang_arg = argv[++i];
+        else if (npos < 2) pos[npos++] = argv[i];
+    }
 #ifdef __EMSCRIPTEN__
     snprintf(g_game_dir, sizeof g_game_dir, "/game");
     snprintf(g_save_dir, sizeof g_save_dir, "/save");
 #else
-    const char *cands[] = { argc > 1 ? argv[1] : NULL, getenv("ALIENSHOOTER_DIR"), ".", "..", "../..", "../../.." };
+    const char *cands[] = { pos[0], getenv("ALIENSHOOTER_DIR"), ".", "..", "../..", "../../.." };
     for (size_t i = 0; i < sizeof cands / sizeof *cands; i++) {
         if (!cands[i]) continue;
         char p[1024]; snprintf(p, sizeof p, "%s/AlienShooter.exe", cands[i]);
         if (file_exists(p)) { snprintf(g_game_dir, sizeof g_game_dir, "%s", cands[i]); break; }
     }
-    if (argc > 2) snprintf(g_save_dir, sizeof g_save_dir, "%s", argv[2]);
+    if (pos[1]) snprintf(g_save_dir, sizeof g_save_dir, "%s", pos[1]);
 #endif
     host_log("game dir: %s, save dir: %s\n", g_game_dir, g_save_dir);
     SDL_SetMainReady();
@@ -118,6 +196,7 @@ int main(int argc, char **argv) {
         host_log("SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
+    choose_language(lang_arg);
     char exe[1024];
     snprintf(exe, sizeof exe, "%s/AlienShooter.exe", g_game_dir);
     if (!runtime_init(exe)) {
