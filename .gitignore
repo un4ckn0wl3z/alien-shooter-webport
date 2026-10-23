@@ -1,0 +1,19 @@
+# Game-derived material: never commit (regenerate from your own copy of the game)
+analysis/
+gen/
+*.exe
+*.i64
+*.idb
+*.data
+
+# Build output
+build/
+build_web/
+save/
+*.o
+*.log
+shot_*.bmp
+shot_*.png
+
+# Third-party binaries (download SDL2, see README)
+thirdparty/

@@ -1,0 +1,55 @@
+# WebAssembly build (Emscripten).  Usage: make -f Makefile.web -j8
+EMSDK   ?= D:/AI/emsdk
+export EMSDK
+export EM_CONFIG = $(EMSDK)/.emscripten
+EMPY    = $(EMSDK)/python/3.13.3_64bit/python.exe
+EMCC    = $(EMPY) $(EMSDK)/upstream/emscripten/emcc.py
+GAME    = ..
+BUILD   = build_web
+OUT     = $(BUILD)/out
+
+CFLAGS  = -O2 -fno-strict-aliasing -sUSE_SDL=2 -Isrc -Igen -Wno-unused-function
+GENFLAGS= -O2 -fno-strict-aliasing -w -Isrc -Igen
+
+# original game data, unchanged; the recompiled engine reads these formats itself
+ASSETS  = --preload-file $(GAME)/AlienShooter.exe@/game/AlienShooter.exe \
+          --preload-file $(GAME)/AlienShooter.cfg@/game/AlienShooter.cfg \
+          --preload-file $(GAME)/objects.res@/game/objects.res \
+          --preload-file $(GAME)/strings.ini@/game/strings.ini \
+          --preload-file $(GAME)/Font@/game/Font \
+          --preload-file $(GAME)/Maps@/game/Maps \
+          --preload-file $(GAME)/Music@/game/Music \
+          --preload-file $(GAME)/Text@/game/Text \
+          --preload-file $(GAME)/Vid@/game/Vid \
+          --preload-file $(GAME)/Wav@/game/Wav \
+          --preload-file $(GAME)/cursores@/game/cursores
+
+LDFLAGS = -O2 -sUSE_SDL=2 -sINITIAL_MEMORY=512MB -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=2GB \
+          -sSTACK_SIZE=8MB -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sENVIRONMENT=web \
+          -sEXPORTED_RUNTIME_METHODS=callMain -lidbfs.js \
+          --pre-js web/prejs.js --shell-file web/shell.html $(ASSETS)
+
+GEN_SRC = $(wildcard gen/rec_*.c)
+SRC     = $(wildcard src/*.c)
+OBJ     = $(patsubst gen/%.c,$(BUILD)/gen/%.o,$(GEN_SRC)) $(patsubst src/%.c,$(BUILD)/src/%.o,$(SRC))
+
+# stop make from trying to regenerate makefiles via built-in rules
+.DEFAULT_GOAL := all
+Makefile Makefile.web: ;
+
+all: $(OUT)/index.html
+
+$(OUT)/index.html: $(OBJ) web/shell.html web/prejs.js
+	@mkdir -p $(OUT)
+	$(EMCC) -o $@ $(OBJ) $(LDFLAGS)
+
+$(BUILD)/gen/%.o: gen/%.c src/recomp.h gen/rec_funcs.h
+	@mkdir -p $(BUILD)/gen
+	$(EMCC) $(GENFLAGS) -c $< -o $@
+
+$(BUILD)/src/%.o: src/%.c src/recomp.h src/host.h src/gl.h
+	@mkdir -p $(BUILD)/src
+	$(EMCC) $(CFLAGS) -c $< -o $@
+
+clean:
+	rm -rf $(BUILD)

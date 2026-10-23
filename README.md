@@ -1,0 +1,98 @@
+# Alien Shooter — native (SDL2) and web (WebAssembly) port
+
+This folder ports the GOG release of *Alien Shooter* (`../AlienShooter.exe`, MSVC6, 2004, Direct3D 8 / DirectSound) to
+portable C on SDL2, and from there to WebAssembly. It needs your own installed copy of the game: the code is generated
+from your `AlienShooter.exe`, and the game data is read from your install, unchanged.
+
+## How it works
+
+1. **Analysis** (`tools/ida_export.py`): IDA Pro, run headless, exports functions, instructions, switch tables and imports
+   to `analysis/ida_export.json`. `tools/ida_decompile.py` writes a Hex-Rays reference listing (`analysis/decomp.c`)
+   that is used only for reading, not for building.
+2. **Static recompilation** (`tools/recomp.py`): every x86 function becomes a C function in `gen/rec_*.c`.
+   - Registers live in C locals, flags are computed only where they are read (liveness analysis), and the x87 stack
+     is emulated with `double`s.
+   - Guest memory is one flat 384 MB array, `G[]`. The PE image is loaded at 0x400000 when the program starts.
+   - `call`/`ret` push and pop real return addresses on the guest stack. Indirect calls go through a dispatch table.
+   - A few C runtime routines (`memcpy`, `__ftol`, `pow`, …) are replaced by host versions (HLE).
+   - The game's per-frame loop in WinMain is hooked (`HOOKS` in `recomp.py`), so the browser can drive one frame per
+     animation frame.
+3. **Win32/DirectX shim layer** (`src/`), all on SDL2:
+   - `kernel32.c`: files, heap, INI, time, locale. Writes go to a save overlay; the install is never modified.
+   - `user32.c`: window, message queue, SDL input translated into Win32 messages.
+   - `d3d8.c`: Direct3D 8 on OpenGL ES 2 / WebGL. Fixed-function texture stages become generated GLSL. Formats are
+     converted to RGBA (16-bit and DXT included). It also covers state blocks, gamma ramps and the offscreen back buffer.
+   - `dsound.c`: DirectSound buffers mixed in software on SDL audio. The game decodes its Ogg music itself.
+   - `misc.c`: GDI stubs, WINMM timers, a registry persisted to `registry.dat`, COM helpers.
+   - `runtime.c`: PE loader, dispatch, guest heap allocator, x87 helpers.
+
+## Fresh clone setup
+
+The repository holds only the port's own code. Game files, the IDA analysis and the generated C are not
+committed. Recreate them from your own installed copy of the game:
+
+1. Clone this repo into a folder inside the game directory (the build expects the game files in `..`).
+2. SDL2: put the SDL2 2.32 MSVC development package's `include/` and `lib/x64/` into `thirdparty/sdl2/`.
+3. Analyse the exe with IDA Pro (headless):
+
+```bash
+mkdir -p analysis && cp ../AlienShooter.exe analysis/
+cd analysis && idat -A -Lida.log -S"../tools/ida_export.py ida_export.json" AlienShooter.exe
+```
+
+4. Generate the C code, then build as described below:
+
+```bash
+python tools/recomp.py analysis/AlienShooter.exe analysis/ida_export.json gen
+```
+
+## Building
+
+Regenerate the C code (only needed if `recomp.py` changes):
+
+```bash
+python tools/recomp.py analysis/AlienShooter.exe analysis/ida_export.json gen
+```
+
+Native Windows build (TDM-GCC 64-bit + SDL2 2.32 in `thirdparty/sdl2`):
+
+```bash
+make -j8
+```
+
+Run `build/as_port.exe`. It finds the game in `..`/`../..`; or pass the game directory as the first argument
+(and optionally a save directory as the second). Alt+Enter toggles fullscreen. Saves go to `build/save/`.
+
+Web build (Emscripten 6.0.13 in `D:/AI/emsdk`):
+
+```bash
+make -f Makefile.web -j8
+```
+
+The output is in `build_web/out/` (`index.html`, `.js`, `.wasm`, plus the ~100 MB `index.data` asset package). Serve it
+over HTTP; `file://` will not work:
+
+```bash
+python -m http.server 8080 --directory build_web/out
+```
+
+Then open http://localhost:8080 and click to play. Saves, settings and high scores persist in the browser's IndexedDB.
+
+## Debugging aids
+
+- `port.log` (or the browser console) shows the shim log, unimplemented calls and the `perf:` frame-time and heap lines.
+- `ASPORT_SHOT=100,500` saves the back buffer as `shot_00100.bmp` etc. at those frame numbers.
+- `ASPORT_INPUT="900:click:320,240;960:key:13;2700:down:0x57;2760:up:0x57"` scripts input by frame. Actions:
+  `key`, `down`, `up`, `char`, `move`, `click`, `rclick`, `ldown`, `lup`, `sclick` (real SDL events, window coords).
+- Build with `-DMEMCHECK` to range-check every guest memory access.
+
+## Known limitations
+
+- Structured or C++ exceptions are not emulated. The game doesn't throw, but a crash that the original would have
+  logged and survived stops the port with a `FATAL` log line and a guest backtrace.
+- Fog, fixed-function lighting, vertex/pixel shaders and DirectShow are not emulated. The game doesn't use them on the
+  paths tested.
+- The start-up options dialog is auto-confirmed (defaults from `AlienShooter.cfg`). MCI commands are accepted but do
+  nothing; music plays through the game's own Ogg/DirectSound path.
+- Tested: logos, menus, the shop and the first level (moving and shooting, two-minute runs), natively and in Chromium.
+  Not yet tested: later levels, the expansions, save/load round trips, and audio quality by ear.
