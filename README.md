@@ -4,6 +4,20 @@ This folder ports the GOG release of *Alien Shooter* (`../AlienShooter.exe`, MSV
 portable C on SDL2, and from there to WebAssembly. It needs your own installed copy of the game: the code is generated
 from your `AlienShooter.exe`, and the game data is read from your install, unchanged.
 
+## You need your own copy of the game
+
+This repository contains **no game data and no game code**: no executable, assets, music, maps, IDA databases,
+decompiled listings or generated C. It holds only the porting tools and the SDL2/WebAssembly runtime written for
+this project.
+
+To build or play, bring your own legitimately purchased copy of *Alien Shooter* (for example the GOG release).
+The recompiler reads the code from your `AlienShooter.exe`, and the native and web builds load the data from
+your install. Builds you produce contain your copy's game data, so keep them for personal use and don't
+redistribute or host them publicly.
+
+The `.gitignore` excludes `analysis/`, `gen/`, `*.exe`, `*.data` and the build folders, so derived material
+stays out of commits. Keep it that way when contributing.
+
 ## How it works
 
 1. **Analysis** (`tools/ida_export.py`): IDA Pro, run headless, exports functions, instructions, switch tables and imports
