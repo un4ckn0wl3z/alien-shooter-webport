@@ -35,6 +35,8 @@ typedef struct {
     uint32_t dead_since;     // frame the hero died (0 = alive)
     uint32_t hero;           // last hero seen
     float camx, camy;        // this player's camera (top-left, world) when per-player views are on
+    uint32_t weapons, armour;  // online: the guest's loadout from their account (weapon bit mask, armour 1-3)
+    int32_t ammo[10];
 } Slot;
 
 static Slot slots[COOP_MAX_PLAYERS];
@@ -100,6 +102,36 @@ int coop_player_count(void) {
 }
 const char *coop_player_name(int i) { return i == 0 ? local_name : slots[i].name; }
 
+// A guest's hero gets the weapons, ammo and armour of the guest's account every time it spawns (as the level
+// script equips the host's hero from the host's inventory). Nothing is taken from the account.
+#define ACT_ADD_ITEM 54
+#define ACT_ADD_AMMO 93
+#define ACT_GET_LINK 101
+void coop_set_loadout(int slot, uint32_t weapons, uint32_t armour, const int32_t *ammo) {
+    if (slot <= 0 || slot >= COOP_MAX_PLAYERS) return;
+    slots[slot].weapons = weapons;
+    slots[slot].armour = armour > 3 ? 0 : armour;
+    for (int i = 0; i < 10; i++) slots[slot].ammo[i] = ammo ? ammo[i] : 0;
+}
+static void equip(int slot, uint32_t unit) {
+    Slot *sl = &slots[slot];
+    uint32_t app = app_obj();
+    for (int i = 0; i < 10; i++) {
+        if (sl->weapons & (1u << i)) unit_action(unit, ACT_ADD_ITEM, 260u + (uint32_t)i, 0, 0);
+        int32_t have = (int32_t)unit_action(unit, 92 /*ACT_GET_AMMO*/, (uint32_t)i, 0, 0);
+        if ((sl->weapons & (1u << i)) && sl->ammo[i] > have && have < 999999)
+            unit_action(unit, ACT_ADD_AMMO, (uint32_t)(sl->ammo[i] - have), (uint32_t)i, 0);
+    }
+    if (sl->armour && app) {
+        // as the level script does: the armour vid (200-202) is created as a child of the hero's body
+        uint32_t link = unit_action(unit, ACT_GET_LINK, 0, 0, 0);
+        uint32_t vid = guest_call_this(VID_LOOKUP_FN, app, 1, 199u + sl->armour);
+        if (link && vid)
+            guest_call_this(R32(R32(app) + 32), app, 6, vid, R32(link + 48), R32(link + 52), R32(link + 56), 0u, link);
+    }
+    if (sl->weapons || sl->armour) host_log("coop: player %d equipped (weapons %03x, armour %u)\n", slot + 1, sl->weapons, sl->armour);
+}
+
 static void spawn_hero(int slot) {
     uint32_t app = app_obj(), h0 = flagman(0);
     if (!app || !h0) return;
@@ -112,6 +144,7 @@ static void spawn_hero(int slot) {
     guest_call_this(SET_FLAGMAN_FN, app, 2, (uint32_t)slot, unit);
     slots[slot].hero = unit;
     slots[slot].dead_since = 0;
+    equip(slot, unit);
     host_log("coop: player %d (%s) hero %08x at %.0f,%.0f army %u (host army %u)\n", slot + 1, slots[slot].name, unit,
              x, y, unit_action(unit, ACT_GET_ARMY, 0, 0, 0), unit_action(h0, ACT_GET_ARMY, 0, 0, 0));
 }
@@ -315,7 +348,7 @@ static void control_wrapper(void) {
             static int joined;
             for (int s = 1; s <= test_players; s++) {
                 const char *name = s == 1 ? "BOT 2" : s == 2 ? "BOT 3" : "BOT 4";
-                if (net_mode != NET_OFF) { if (!(joined & (1 << s))) { joined |= 1 << s; net_host_join(s, name); } }   // join through the bundles
+                if (net_mode != NET_OFF) { if (!(joined & (1 << s))) { joined |= 1 << s; net_host_join(s, name, getenv("PORT_TEST_LOADOUT")); } }   // join through the bundles
                 else if (!slots[s].active) coop_set_slot(s, 1, name);
             }
         }
@@ -392,6 +425,8 @@ void coop_set_slot(int slot, int active, const char *name) {
         }
         sl->hero = 0;
         sl->camx = sl->camy = 0;
+        sl->weapons = sl->armour = 0;
+        memset(sl->ammo, 0, sizeof sl->ammo);
     }
 }
 void coop_set_local_name(const char *name) { snprintf(local_name, sizeof local_name, "%s", name); }

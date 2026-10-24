@@ -112,6 +112,14 @@ static void k_CreateFileA(void) {
     FILE *f = NULL;
     if (!write) {
         if (fs_resolve(name, path, sizeof path, 0)) f = fopen(path, "rb");
+        // remember which map is loaded (profile.c ignores the main menu's inventory resets)
+        size_t nl = strlen(name);
+        if (f && nl > 4 && !strcasecmp(name + nl - 4, ".map")) {
+            extern char g_current_map[64];
+            const char *b = name + nl;
+            while (b > name && b[-1] != '\\' && b[-1] != '/') b--;
+            snprintf(g_current_map, 64, "%s", b);
+        }
     } else {
         char rpath[1024];
         int exists = fs_resolve(name, rpath, sizeof rpath, 0);

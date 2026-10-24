@@ -134,11 +134,39 @@ static void a_RegCreateKeyExA(void) {
     SRET(0, 9);
 }
 static void a_RegCloseKey(void) { SRET(0, 1); }
+int profile_reg_get(const char *keypath, const char *name, char *out, int outsz);   // profile.c
+void profile_reg_set(const char *keypath, const char *name, const char *data);
+// the game's own value (a string) under its RegPath, for profile.c
+int reg_read_game_value(const char *name, char *out, int outsz) {
+    reg_load();
+    for (int i = 0; i < nvals; i++) {
+        const char *kp = keys[vals[i].key];
+        size_t n = strlen(kp), m = strlen("\\SOFTWARE\\SigmaTeam\\AlienShooter");
+        if (n < m || strcasecmp(kp + n - m, "\\SOFTWARE\\SigmaTeam\\AlienShooter") || strcasecmp(vals[i].name, name)) continue;
+        snprintf(out, (size_t)outsz, "%.*s", (int)vals[i].len, (const char *)vals[i].data);
+        return 1;
+    }
+    return 0;
+}
 static void a_RegQueryValueExA(void) {
     reg_load();
     int k = (int)ARG(0) - 0x100;
     const char *name = ARG(1) ? GSTR(ARG(1)) : "";
     uint32_t ptype = ARG(3), pdata = ARG(4), plen = ARG(5);
+    char pv[32];
+    if (k >= 0 && k < nkeys && profile_reg_get(keys[k], name, pv, sizeof pv)) {   // the account's inventory
+        uint32_t len = (uint32_t)strlen(pv) + 1;
+        if (ptype) W32(ptype, 1);
+        if (plen) {
+            uint32_t cap = R32(plen);
+            W32(plen, len);
+            if (pdata) {
+                if (cap < len) SRET(234, 6);
+                COW(pdata, len); memcpy(G + pdata, pv, len);
+            }
+        }
+        SRET(0, 6);
+    }
     for (int i = 0; i < nvals; i++) {
         if (vals[i].key == k && !strcasecmp(vals[i].name, name)) {
             if (ptype) W32(ptype, vals[i].type);
@@ -166,6 +194,10 @@ static void a_RegSetValueExA(void) {
     if (i == nvals) { if (nvals >= MAXV) SRET(8, 6); nvals++; }
     vals[i].key = k; snprintf(vals[i].name, 64, "%s", name); vals[i].type = type; vals[i].len = len;
     memcpy(vals[i].data, G + data, len);
+    if (type == 1 && k >= 0 && k < nkeys) {
+        char v[64]; snprintf(v, sizeof v, "%.*s", (int)len, (const char *)vals[i].data);
+        profile_reg_set(keys[k], name, v);
+    }
     reg_save();
     SRET(0, 6);
 }

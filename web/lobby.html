@@ -51,6 +51,7 @@
   <span class="note">Research and educational build. Bring your own copy of the game.</span>
   <span class="spacer"></span>
   <span id="me" class="note"></span>
+  <a class="btn secondary" href="/inventory" id="invlink" hidden>Inventory and shop</a>
   <a class="btn secondary" href="/play/">Play solo</a>
   <button id="logout" class="secondary" hidden>Sign out</button>
 </header>
@@ -158,7 +159,7 @@
     } catch (e) {}
   }
   function enterLobby() {
-    $('auth').hidden = true; $('lobby').hidden = false; $('logout').hidden = false;
+    $('auth').hidden = true; $('lobby').hidden = false; $('logout').hidden = false; $('invlink').hidden = false;
     $('me').textContent = 'Signed in as ' + Net.username;
     $('room-name').placeholder = Net.username + "'s game";
     Net.on('lobby', renderLobby)

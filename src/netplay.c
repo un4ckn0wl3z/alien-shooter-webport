@@ -48,7 +48,8 @@ static int view_slot;                // NET_TEST: draw this player's view (tests
 
 #pragma pack(push, 1)
 typedef struct { uint32_t flags; float wx, wy; uint8_t chr, key, pad[2]; } NetInput;
-typedef struct { uint8_t type, slot; char name[30]; } NetEvent;   // type 1 = join, 2 = leave
+// type 1 = join (with the guest's loadout from their account: weapons as a bit mask, ammo, armour 0-3), 2 = leave
+typedef struct { uint8_t type, slot; char name[30]; uint16_t weapons; uint8_t armour, pad; int32_t ammo[10]; } NetEvent;
 typedef struct {
     uint32_t frame;
     uint32_t crc;                    // state checksum at this frame (every CRC_EVERY frames), else 0
@@ -125,12 +126,14 @@ static NetInput latest[COOP_MAX_PLAYERS];     // each guest's latest input; chr/
 static NetEvent pending_ev[16];
 static int npending_ev;
 
-static void queue_event(int type, int slot, const char *name) {
-    if (npending_ev >= 16) return;
+static NetEvent *queue_event(int type, int slot, const char *name) {
+    static NetEvent spare;
+    if (npending_ev >= 16) return &spare;
     NetEvent *e = &pending_ev[npending_ev++];
     memset(e, 0, sizeof *e);
     e->type = (uint8_t)type; e->slot = (uint8_t)slot;
     if (name) snprintf(e->name, sizeof e->name, "%s", name);
+    return e;
 }
 
 // ---------------------------------------------------------------- guest side: received bundles
@@ -141,7 +144,7 @@ static void apply_bundle(const Bundle *b) {
     for (int i = 0; i < b->nev && i < 4; i++) {
         const NetEvent *e = &b->ev[i];
         char name[31]; memcpy(name, e->name, 30); name[30] = 0;
-        if (e->type == 1) coop_set_slot(e->slot, 1, name);
+        if (e->type == 1) { coop_set_slot(e->slot, 1, name); coop_set_loadout(e->slot, e->weapons, e->armour, e->ammo); }
         else if (e->type == 2) coop_set_slot(e->slot, 0, NULL);
     }
     for (int s = 1; s < COOP_MAX_PLAYERS; s++) {
@@ -247,11 +250,18 @@ NET_EXPORT void net_configure(int mode, int slot) {
     net_local = slot;
     host_log("netplay: %s, player %d\n", net_mode == NET_HOST ? "hosting" : net_mode == NET_GUEST ? "guest" : "off", slot + 1);
 }
-// host: a guest joined / left (applied at the next frame on every client)
-NET_EXPORT void net_host_join(int slot, const char *name) {
+// host: a guest joined / left (applied at the next frame on every client). loadout: "weapon mask,armour,ammo0,..,
+// ammo9" from the guest's account, or empty
+NET_EXPORT void net_host_join(int slot, const char *name, const char *loadout) {
     if (slot <= 0 || slot >= COOP_MAX_PLAYERS) return;
     memset(&latest[slot], 0, sizeof latest[slot]);
-    queue_event(1, slot, name);
+    NetEvent *e = queue_event(1, slot, name);
+    if (loadout && *loadout) {
+        char *p = (char *)loadout;
+        e->weapons = (uint16_t)strtol(p, &p, 10);
+        if (*p == ',') e->armour = (uint8_t)strtol(p + 1, &p, 10);
+        for (int i = 0; i < 10 && *p == ','; i++) e->ammo[i] = (int32_t)strtol(p + 1, &p, 10);
+    }
 }
 NET_EXPORT void net_host_leave(int slot) { if (slot > 0 && slot < COOP_MAX_PLAYERS) queue_event(2, slot, NULL); }
 // host: a guest's input (cursor already in world coordinates)

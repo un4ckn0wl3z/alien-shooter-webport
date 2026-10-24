@@ -117,9 +117,56 @@
     overlay.style.display = 'none';
     canvas.focus();
     if (isHost) { startHosting(lang); return; }
-    Module.callMain(['--lang', lang]);
-    fit();
+    profileStart(false).then(function () {
+      Module.callMain(['--lang', lang]);
+      fit();
+    });
   }
+
+  // ---------------------------------------------------------------- account inventory
+  // Signed in, the game's money, weapons, ammo and items are the account's (src/profile.c): loaded before the
+  // game starts, and synced to the server whenever the game saves them (end of a level, the shop). The server
+  // merges in what was bought in the web shop (/inventory); outside an online game that reaches the game too.
+  var profile = { base: null, online: false, busy: false, pulled: 0 };
+  function sameInventory(a, b) {
+    if (!a || !b) return false;
+    var f = function (p) { return JSON.stringify([p.money, p.weapons, p.ammo, p.items]); };
+    return f(a) === f(b);
+  }
+  function profileStart(online) {
+    if (!window.Net || !Net.signedIn()) return Promise.resolve(null);
+    profile.online = online;
+    return Net.api('/api/profile').then(function (r) {
+      if (r.profile) { Module.ccall('profile_set', null, ['string', 'number'], [JSON.stringify(r.profile), 0]); profile.base = r.profile; }
+      else Module.ccall('profile_seed', null, [], []);
+      setInterval(profileSync, 3000);
+      return Module.ccall('profile_get', 'string', [], []);
+    }).catch(function (e) { console.warn('inventory not synced:', e); return null; });
+  }
+  function profileSync() {
+    if (profile.busy) return;
+    profile.busy = true;
+    var done = function () { profile.busy = false; };
+    if (Module.ccall('profile_take_dirty', 'number', [], [])) {
+      var now = JSON.parse(Module.ccall('profile_get', 'string', [], []));
+      Net.api('/api/profile/sync', { base: profile.base, now: now }).then(function (r) {
+        profile.base = r.profile;
+        // the merged inventory goes back to the game unless it changed again meanwhile (or everyone must keep
+        // reading the same values, online)
+        if (!profile.online && !sameInventory(r.profile, now) && !Module.ccall('profile_is_dirty', 'number', [], []))
+          Module.ccall('profile_set', null, ['string', 'number'], [JSON.stringify(r.profile), 0]);
+      }).catch(profileMarkDirty).then(done);
+    } else if (!profile.online && Date.now() - profile.pulled > 10000) {
+      profile.pulled = Date.now();
+      Net.api('/api/profile').then(function (r) {
+        if (r.profile && !sameInventory(r.profile, profile.base) && !Module.ccall('profile_is_dirty', 'number', [], [])) {
+          Module.ccall('profile_set', null, ['string', 'number'], [JSON.stringify(r.profile), 0]);
+          profile.base = r.profile;
+        }
+      }).catch(function () {}).then(done);
+    } else done();
+  }
+  function profileMarkDirty() { Module.ccall('profile_mark_dirty', null, [], []); }
 
   // ---------------------------------------------------------------- online play: shared
   var panel = document.getElementById('coop');
@@ -172,7 +219,9 @@
     renderPanel();
     Net.on('hosting', function (m) { panel.dataset.title = 'Hosting ' + esc(m.name); renderPanel(); })
        .on('guest-join', function (m) {
-         Module.ccall('net_host_join', null, ['number', 'string'], [m.slot, m.name]);
+         // the guest's weapons, ammo and armour from their account: "weapon bits,armour,ammo0,...,ammo9"
+         var l = m.loadout, kit = l ? [l.weapons.reduce(function (b, w, i) { return b | (w ? 1 << i : 0); }, 0), l.armour].concat(l.ammo).join(',') : '';
+         Module.ccall('net_host_join', null, ['number', 'string', 'string'], [m.slot, m.name, kit]);
          players[m.slot] = { name: esc(m.name), state: 'joining' };
          renderPanel();
        })
@@ -195,10 +244,13 @@
       Module.netOnBundle = function (bytes) { Net.sendBinary(bytes); };
       Module.ccall('net_configure', null, ['number', 'number'], [1, 0]);
       Module.ccall('coop_net_set_local_name', null, ['string'], [Net.username]);
-      Net.send({ t: 'net-boot', lang: lang, files: readSaveFiles() });
-      Module.callMain(['--lang', lang]);
-      keepRunningInBackground();
-      fit();
+      // the host's inventory as the game starts goes into the boot package: every player's game reads the same
+      profileStart(true).then(function (inventory) {
+        Net.send({ t: 'net-boot', lang: lang, files: readSaveFiles(), profile: inventory });
+        Module.callMain(['--lang', lang]);
+        keepRunningInBackground();
+        fit();
+      });
     });
   }
 
@@ -227,6 +279,7 @@
     guest.pending.forEach(function (b) { Module.ccall('net_push_bundles', null, ['array', 'number'], [b, b.length]); });
     guest.pending = [];
     Module.ccall('net_configure', null, ['number', 'number'], [2, guest.slot]);
+    if (guest.boot.profile) Module.ccall('profile_set', null, ['string', 'number'], [guest.boot.profile, 1]);   // the host's, read-only
     Module.ccall('coop_net_set_local_name', null, ['string'], [guest.boot.host]);
     Module.callMain(['--lang', guest.boot.lang]);
     keepRunningInBackground();

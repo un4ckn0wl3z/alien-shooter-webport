@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inventory and Shop</title>
+<style>
+  :root { --bg: #0b0c0e; --panel: #15171b; --line: #262a30; --fg: #d8dbe0; --muted: #808792; --accent: #6fbf3f; --warn: #e0a040; --bad: #ff7a6e; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .06em; text-transform: uppercase; }
+  header .note { color: var(--muted); font-size: 12px; }
+  header .spacer { flex: 1; }
+  main { max-width: 1080px; margin: 0 auto; padding: 20px 16px; display: grid; gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
+  .money { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  .money b { font-size: 28px; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .money .note { color: var(--muted); font-size: 12px; max-width: 640px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .card { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: #111316; }
+  .card.owned { border-color: #3d5c2a; }
+  .card .name { font-weight: 600; }
+  .card .meta { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
+  .card .meta b { color: var(--fg); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .card details { color: var(--muted); font-size: 12px; white-space: pre-line; }
+  .card summary { cursor: pointer; }
+  .bar { height: 5px; background: #0b0c0e; border-radius: 3px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .actions { display: flex; gap: 6px; margin-top: auto; }
+  button, .btn { background: var(--accent); color: #0b0c0e; border: 0; border-radius: 4px; padding: 6px 12px; font-weight: 600;
+                 cursor: pointer; font-size: 12px; text-decoration: none; display: inline-block; }
+  button.secondary, .btn.secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  button:disabled { opacity: .4; cursor: default; }
+  select { background: #0e1013; color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font-size: 12px; }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #2a1715; color: var(--bad);
+           border: 1px solid #5c2a26; border-radius: 6px; padding: 8px 14px; font-size: 13px; }
+  .empty { color: var(--muted); }
+  footer { max-width: 1080px; margin: 0 auto 30px; padding: 0 16px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Inventory and shop</h1>
+  <span class="note" id="me"></span>
+  <span class="spacer"></span>
+  <select id="lang"><option value="en">English</option><option value="th">ภาษาไทย</option></select>
+  <a class="btn secondary" href="/">Lobby</a>
+  <a class="btn secondary" href="/play/">Play solo</a>
+</header>
+<main>
+  <section>
+    <div class="money"><b id="money">–</b>
+      <span class="note">Your money, weapons, ammo and items belong to your account. Your solo games and the games you
+        host use them and save back to them; in someone else's online game you bring your weapons, ammo and armour.
+        Purchases reach a running game at its next level or shop. As in the game's shop, you can sell back only what
+        you bought here since you last played.</span></div>
+  </section>
+  <section><h2>Weapons</h2><div class="grid" id="weapons"></div></section>
+  <section><h2>Ammo</h2><div class="grid" id="ammo"></div></section>
+  <section><h2>Armour and equipment</h2><div class="grid" id="equipment"></div></section>
+  <section><h2>Implants</h2><div class="grid" id="implants"></div></section>
+</main>
+<footer>Prices, names and rules come from your own copy of the game. Research and educational build.</footer>
+<div id="toast" hidden></div>
+
+<script src="/net.js"></script>
+<script>
+  'use strict';
+  const $ = id => document.getElementById(id);
+  if (!Net.signedIn()) location.href = '/';
+  $('me').textContent = 'Signed in as ' + (Net.username || '');
+  let lang = 'en'; try { lang = localStorage.getItem('port_lang') === 'th' ? 'th' : 'en'; } catch (e) {}
+  $('lang').value = lang;
+  $('lang').onchange = () => { lang = $('lang').value; try { localStorage.setItem('port_lang', lang); } catch (e) {} load(); };
+  let shop = null;
+  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+  function toast(msg) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(t.timer); t.timer = setTimeout(() => t.hidden = true, 3500); }
+  const money = n => '$' + Number(n).toLocaleString();
+  function canUndo(p, kind, i) { return (p.undo || []).some(u => u.kind === kind && u.i === i); }
+
+  function card({ name, desc, owned, meta, bar, buy, sell }) {
+    return '<div class="card' + (owned ? ' owned' : '') + '"><div class="name">' + esc(name) + '</div>' +
+      meta.map(([k, v]) => '<div class="meta"><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>').join('') +
+      (bar != null ? '<div class="bar"><div style="width:' + Math.round(bar * 100) + '%"></div></div>' : '') +
+      (desc ? '<details><summary>Details</summary>' + esc(desc) + '</details>' : '') +
+      '<div class="actions">' +
+        (buy ? '<button data-act="buy" data-kind="' + buy.kind + '" data-i="' + buy.i + '"' + (buy.ok ? '' : ' disabled') + '>' + esc(buy.label) + '</button>' : '') +
+        (sell ? '<button class="secondary" data-act="sell" data-kind="' + sell.kind + '" data-i="' + sell.i + '">Sell back</button>' : '') +
+      '</div></div>';
+  }
+  function render() {
+    const p = shop.profile;
+    if (!p) {
+      $('money').textContent = '–';
+      ['weapons', 'ammo', 'equipment', 'implants'].forEach(id => $(id).innerHTML = '<div class="empty">Play the game once while signed in to set up your inventory.</div>');
+      return;
+    }
+    $('money').textContent = money(p.money);
+    $('weapons').innerHTML = shop.weapons.map(w => card({
+      name: w.name, desc: w.desc, owned: !!p.weapons[w.i],
+      meta: [['Price', w.price ? money(w.price) : '–'], ['Key', String(w.i)]],
+      buy: w.price > 0 && !p.weapons[w.i] ? { kind: 'weapon', i: w.i, ok: p.money >= w.price, label: 'Buy' } : null,
+      sell: canUndo(p, 'weapon', w.i) ? { kind: 'weapon', i: w.i } : null,
+    }) + '').join('');
+    $('ammo').innerHTML = shop.weapons.filter(w => w.ammoPrice > 0).map(w => {
+      const max = p.maxAmmo && p.maxAmmo[w.i], have = p.ammo[w.i];
+      return card({
+        name: w.ammoName || w.name, desc: '', owned: !!p.weapons[w.i],
+        meta: [['For', w.name], ['Have', max ? have + ' / ' + max : String(have)], ['Pack', w.ammoPack + ' for ' + money(w.ammoPrice)]],
+        bar: max ? Math.min(1, have / max) : null,
+        buy: { kind: 'ammo', i: w.i, ok: !!max && have < max && p.money >= w.ammoPrice, label: max ? 'Buy pack' : 'Play once first' },
+        sell: canUndo(p, 'ammo', w.i) ? { kind: 'ammo', i: w.i } : null,
+      });
+    }).join('');
+    const itemCard = it => {
+      const have = p.items[it.i], full = have >= it.max;
+      const armourOn = it.kind === 'armour' && have;
+      return card({
+        name: it.name, desc: it.desc, owned: have > 0,
+        meta: [['Price', money(it.price)], ['Have', it.max > 1 ? have + ' / ' + it.max : (have ? 'yes' : 'no')]],
+        buy: full || armourOn ? null : { kind: 'item', i: it.i, ok: true, label: it.kind === 'armour' && shop.items.some(a => a.kind === 'armour' && p.items[a.i]) ? 'Trade in' : 'Buy' },
+        sell: canUndo(p, 'item', it.i) ? { kind: 'item', i: it.i } : null,
+      });
+    };
+    $('equipment').innerHTML = shop.items.filter(it => it.kind !== 'implant').map(itemCard).join('');
+    $('implants').innerHTML = shop.items.filter(it => it.kind === 'implant').map(itemCard).join('');
+  }
+  async function load() {
+    try { shop = await Net.api('/api/shop?lang=' + lang); render(); }
+    catch (e) { toast(e.message); }
+  }
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    b.disabled = true;
+    try {
+      const r = await Net.api('/api/shop', { action: b.dataset.act, kind: b.dataset.kind, index: Number(b.dataset.i) });
+      shop.profile = r.profile; render();
+    } catch (err) { toast(err.message); b.disabled = false; }
+  });
+  load();
+</script>
+</body>
+</html>

@@ -171,6 +171,7 @@ game in their own browser at full quality; only the players' input travels betwe
 - **Server** (`server/server.js`, Node 22.13 or later, SQLite via `node:sqlite`).
   - Accounts: scrypt-hashed passwords, session tokens, match history.
   - Lobby: online players and a server browser of running games (max 4 players).
+  - Inventory: each account's money, weapons, ammo and items, and the web shop (see below).
   - Relay: each room's boot package and input log, relayed to guests over WebSocket. All traffic goes through
     the server, so NAT and firewalls don't matter. Bandwidth is about 5 KB/s per player.
   - Hosting: it also serves the lobby (`/`) and the web build (`/play/`), which every player runs.
@@ -217,6 +218,31 @@ Native test switches:
   `give:P:slot` gives a weapon with ammo, `gkey:S:char` presses a key for guest S, `spawn:P:nvid` creates a
   monster next to player P, `weapons`, `enemies`, `units` and `time` log state).
 - `PORT_TEST_WATCH=a,b` logs the input state for frames a–b.
+- `PORT_PROFILE='{"money":..,"weapons":[..],"ammo":[..],"items":[..]}'` plays with that account inventory;
+  `PORT_TEST_LOADOUT="weapon bits,armour,ammo0,...,ammo9"` gives online test bots that loadout.
+
+## Account inventory and web shop
+
+Signed in through the lobby, a player's money, weapons, ammo and items belong to their account:
+
+- **In the game** (`src/profile.c`). The game keeps its inventory in registry keys (`PlayerMoney`,
+  `PlayerWeapon0-9`, `PlayerAmmo0-9`, `PlayerItem0-11`) that every level start reads and every level end and the
+  shop write. While signed in, those keys come from the account instead, and the page syncs them with the server
+  whenever the game saves them. The main menu's New Game and Load reset or copy these keys; those writes are
+  ignored, because the inventory belongs to the account, not to a save slot. Progress (level, score) still
+  follows the save slots.
+- **Web shop** (`/inventory`, `server/inventory.js`). Buy weapons, ammo packs, armour, equipment and implants by
+  the game's own shop rules: one armour at a time with the old one traded in, up to 5 lives and 3 of each
+  implant, ammo up to what each weapon holds. As in the game's shop, only what was bought since you last played
+  can be sold back. Prices, names (English or Thai) and ammo pack sizes are read from your game install when the
+  server starts (`--data`, default `../..`). How much ammo each weapon holds is reported by the game. When the
+  game syncs, the server applies the game's changes on top of the stored inventory, so web purchases made in the
+  meantime are kept. Purchases reach a running game at its next level or shop.
+- **Online.** Your solo games and the games you host use and save to your inventory. In someone else's game you
+  bring your weapons, ammo and armour: they travel in your join event, so every player's game equips your hero
+  the same way, on every respawn, and nothing is taken from your account. Guests play with the host's inventory
+  values for the host's hero, as they were when the host's game started.
+- The server trusts what the player's own game reports; this is a hobby project, not an anti-cheat design.
 
 ## Debugging aids
 

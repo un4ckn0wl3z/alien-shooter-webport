@@ -1,6 +1,7 @@
 // Lobby, accounts and co-op signalling server for the Alien Shooter web port (research and educational use only).
 //
-//   node server.js [--port 8080] [--db data/lobby.sqlite] [--game ../build_web/out]
+//   node server.js [--port 8080] [--db data/lobby.sqlite] [--game ../build_web/out] [--data ../..]
+//   (--data: your game install, read for the web shop's prices and item names)
 //
 // - Serves the lobby (/) and the web build (/play/), which every player runs.
 // - Accounts in SQLite (node:sqlite): scrypt-hashed passwords, random session tokens, match history.
@@ -24,6 +25,7 @@ const PORT = Number(opt('port', process.env.PORT || 8080));
 const DB_PATH = path.resolve(__dirname, opt('db', 'data/lobby.sqlite'));
 const GAME_DIR = path.resolve(__dirname, opt('game', '../build_web/out'));
 const WEB_DIR = path.resolve(__dirname, '../web');
+const DATA_DIR = path.resolve(__dirname, opt('data', '../..'));
 const MAX_PLAYERS = 4;
 
 // ---------------------------------------------------------------- database
@@ -60,6 +62,7 @@ db.exec(`
     left_at INTEGER
   );
 `);
+const inventory = require('./inventory').init(db, DATA_DIR, path.resolve(__dirname, '../lang/th'));
 const q = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
   addUser: db.prepare('INSERT INTO users (username, pass_hash, salt, created_at) VALUES (?, ?, ?, ?)'),
@@ -111,6 +114,8 @@ function serveFile(res, root, rel) {
 
 async function api(req, res, url) {
   try {
+    const authUser = q.userByToken.get((req.headers.authorization || '').replace(/^Bearer /, ''));
+    if (await inventory.api(req, res, url, authUser, readBody, sendJSON)) return;
     if (req.method === 'POST' && url.pathname === '/api/register') {
       const { username, password } = await readBody(req);
       if (!validName(username)) return sendJSON(res, 400, { error: 'Username: 2-20 letters, digits, space, _ . -' });
@@ -160,6 +165,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/guest.html') {   // old guest viewer links: everyone plays in the game page now
     res.writeHead(302, { Location: '/play/?role=guest&' + url.search.slice(1) }); return res.end();
   }
+  if (url.pathname === '/inventory') return serveFile(res, WEB_DIR, 'inventory.html');
   if (['/lobby.html', '/net.js'].includes(url.pathname)) return serveFile(res, WEB_DIR, url.pathname.slice(1));
   res.writeHead(404); res.end('not found');
 });
@@ -293,7 +299,7 @@ wss.on('connection', ws => {
         c.room = r.id; c.role = 'host';
         send(c, { t: 'hosting', room: r.id, name: r.name });
         // guests already waiting get (re)connected
-        for (const [slot, p] of r.players) send(c, { t: 'guest-join', peer: p.conn, slot, name: p.user.username });
+        for (const [slot, p] of r.players) send(c, { t: 'guest-join', peer: p.conn, slot, name: p.user.username, loadout: p.loadout });
         return broadcastLobby();
       }
       case 'join': {       // a guest joins a room, also while the game is running
@@ -312,14 +318,16 @@ wss.on('connection', ws => {
         // the guest gets the game so far before the host announces it, so the bundle carrying its join
         // event reaches it live
         syncGuest(r, r.players.get(slot));
-        send(clients.get(r.hostConn), { t: 'guest-join', peer: c.id, slot, name: c.user.username });
+        r.players.get(slot).loadout = inventory.loadout(c.user.id);
+        send(clients.get(r.hostConn), { t: 'guest-join', peer: c.id, slot, name: c.user.username, loadout: r.players.get(slot).loadout });
         return broadcastLobby();
       }
       case 'leave': leaveRoom(c); return;
       case 'net-boot': {   // the host's game is starting: a new session (guests from an earlier one restart)
         const r = c.room && rooms.get(c.room);
         if (!r || c.role !== 'host') return;
-        r.boot = JSON.stringify({ t: 'net-boot', lang: String(m.lang || 'en'), host: r.hostUser.username, files: m.files || {} });
+        r.boot = JSON.stringify({ t: 'net-boot', lang: String(m.lang || 'en'), host: r.hostUser.username, files: m.files || {},
+                                 profile: typeof m.profile === 'string' ? m.profile : null });
         r.log = []; r.logBytes = 0; r.logFrames = 0;
         for (const p of r.players.values()) {
           if (p.synced) { send(clients.get(p.conn), { t: 'net-restart' }); p.synced = false; }

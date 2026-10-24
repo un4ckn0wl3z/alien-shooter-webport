@@ -267,6 +267,8 @@ int main(int argc, char **argv) {
     }
     net_init();
     coop_init();
+    void profile_init(void);
+    profile_init();
     runtime_run_entry(GAME_ENTRY);
     host_shutdown();
     return 0;
