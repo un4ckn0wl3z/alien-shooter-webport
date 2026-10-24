@@ -232,13 +232,49 @@ static void choose_language(const char *arg) {
     host_log("language: %s (%s)\n", code, g_lang_dir[0] ? g_lang_dir : "original text");
 }
 
+// --start <mode>:<level>:<difficulty>, e.g. campaign:3:1. Modes: campaign, addon ("Fight for Life"), addon2
+// ("Experiment"), survival; levels count from 1; difficulty 0 easy, 1 normal, 2 hard. It sets the registry values
+// the main menu would (game type, level, difficulty) and has the game load that level instead of its logo
+// (kernel32.c), skipping the logo and the menus. From the end of that level on the game goes on as usual.
+static void apply_start(const char *spec) {
+    void reg_set_game_value(const char *name, const char *value);
+    int reg_read_game_value(const char *name, char *out, int outsz);
+    int fs_resolve(const char *gp, char *out, int outsz, int for_write);
+    extern char g_start_map[64];
+    char mode[16] = "", map[64], buf[1024];
+    int level = 1, diff = 1, type;
+    if (sscanf(spec, "%15[a-z0-9]:%d:%d", mode, &level, &diff) < 1) { host_log("start: bad --start '%s'\n", spec); return; }
+    if (level < 1 || level > 99) level = 1;
+    if (diff < 0 || diff > 2) diff = 1;
+    if (!strcmp(mode, "campaign")) { type = 0; snprintf(map, sizeof map, "maps\\level_%02d.map", level); }
+    else if (!strcmp(mode, "addon")) { type = 2; snprintf(map, sizeof map, "maps\\addon\\level_%02d.map", level); }
+    else if (!strcmp(mode, "addon2")) { type = 3; snprintf(map, sizeof map, "maps\\addon2\\level_%02d.map", level); }
+    else if (!strcmp(mode, "survival")) { type = 1; level = -10; snprintf(map, sizeof map, "maps\\survive_01.map"); }
+    else { host_log("start: unknown mode '%s'\n", mode); return; }
+    if (!fs_resolve(map, buf, sizeof buf, 0)) { host_log("start: %s not found\n", map); return; }
+    char v[16];
+    snprintf(v, sizeof v, "%d", type); reg_set_game_value("GameType", v);
+    snprintf(v, sizeof v, "%d", level); reg_set_game_value("LevelNumber", v);
+    snprintf(v, sizeof v, "%d", diff); reg_set_game_value("DifficultyLevel", v);
+    reg_set_game_value("PlayerScores", "0");
+    if (!reg_read_game_value("PlayerMoney", buf, sizeof buf)) {   // never played here: a new game's kit, as the menu gives
+        reg_set_game_value("PlayerMoney", "20");
+        reg_set_game_value("PlayerWeapon1", "1");
+        reg_set_game_value("PlayerAmmo1", "999999");
+        reg_set_game_value("PlayerItem7", "2");
+    }
+    snprintf(g_start_map, sizeof g_start_map, "%s", map);
+    host_log("start: %s (difficulty %d)\n", map, diff);
+}
+
 int main(int argc, char **argv) {
-    // options: --lang <code>, --blood red|green; positional: [game dir] [save dir]
-    const char *lang_arg = NULL, *blood_arg = getenv("PORT_BLOOD"), *pos[2] = { NULL, NULL };
+    // options: --lang <code>, --blood red|green, --start <mode>:<level>:<difficulty>; positional: [game dir] [save dir]
+    const char *lang_arg = NULL, *blood_arg = getenv("PORT_BLOOD"), *start_arg = getenv("PORT_START"), *pos[2] = { NULL, NULL };
     int npos = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--lang") && i + 1 < argc) lang_arg = argv[++i];
         else if (!strcmp(argv[i], "--blood") && i + 1 < argc) blood_arg = argv[++i];
+        else if (!strcmp(argv[i], "--start") && i + 1 < argc) start_arg = argv[++i];
         else if (npos < 2) pos[npos++] = argv[i];
     }
 #ifdef __EMSCRIPTEN__
@@ -268,6 +304,7 @@ int main(int argc, char **argv) {
         reg_set_game_value("Blood", red ? "1" : "0");
         host_log("blood: %s\n", red ? "red" : "green");
     }
+    if (start_arg && *start_arg) apply_start(start_arg);
     char exe[1024];
     snprintf(exe, sizeof exe, "%s/AlienShooter.exe", g_game_dir);
     if (!runtime_init(exe)) {

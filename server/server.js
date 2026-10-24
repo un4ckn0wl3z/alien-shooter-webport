@@ -64,6 +64,9 @@ db.exec(`
 `);
 const captcha = require('./captcha');
 const inventory = require('./inventory').init(db, DATA_DIR, path.resolve(__dirname, '../lang/th'));
+const levels = require('./levels');
+const levelList = levels.load(DATA_DIR, path.resolve(__dirname, '../lang/th'));   // where a game can start
+console.log(levelList ? `levels: ${levelList.en.modes.map(m => m.name + ' ' + m.levels.length).join(', ')}` : 'warning: no level list (Maps)');
 const q = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
   addUser: db.prepare('INSERT INTO users (username, pass_hash, salt, created_at) VALUES (?, ?, ?, ?)'),
@@ -134,6 +137,8 @@ async function api(req, res, url) {
     const authUser = q.userByToken.get((req.headers.authorization || '').replace(/^Bearer /, ''));
     if (await inventory.api(req, res, url, authUser, readBody, sendJSON)) return;
     if (req.method === 'GET' && url.pathname === '/api/captcha') return sendJSON(res, 200, captcha.create());
+    if (req.method === 'GET' && url.pathname === '/api/levels')
+      return sendJSON(res, 200, (levelList && levelList[url.searchParams.get('lang') === 'th' ? 'th' : 'en']) || { modes: [], difficulties: [] });
     if (req.method === 'POST' && url.pathname === '/api/register') {
       const { username, password, captchaId, captchaAnswer } = await readBody(req);
       if (!captcha.check(captchaId, captchaAnswer)) return sendJSON(res, 400, { error: 'Wrong code, try the new one', captcha: true });
@@ -211,7 +216,7 @@ function roomList() {
   return [...rooms.values()].map(r => ({
     id: r.id, name: r.name, host: r.hostUser.username, max: r.max, status: r.status,
     players: [r.hostUser.username, ...[...r.players.values()].map(p => p.user.username)],
-    started: r.created,
+    started: r.created, start: r.start,
   }));
 }
 function send(c, msg) { if (c && c.ws.readyState === 1) c.ws.send(JSON.stringify(msg)); }
@@ -306,9 +311,10 @@ wss.on('connection', ws => {
         const max = Math.min(MAX_PLAYERS, Math.max(2, Number(m.max) || MAX_PLAYERS));
         const id = crypto.randomBytes(4).toString('hex');
         const match = Number(q.addMatch.run(name, c.user.id, now()).lastInsertRowid);
-        rooms.set(id, { id, name, hostUser: c.user, hostConn: null, max, status: 'starting', players: new Map(),
+        const start = levels.check(levelList, m.start);     // '' = the game's main menu
+        rooms.set(id, { id, name, hostUser: c.user, hostConn: null, max, start, status: 'starting', players: new Map(),
                         match, peak: 1, created: now(), boot: null, log: [], logBytes: 0, logFrames: 0 });
-        send(c, { t: 'created', room: id });
+        send(c, { t: 'created', room: id, start });
         return broadcastLobby();
       }
       case 'host': {       // the game page attaches as the host of a room it created
@@ -318,7 +324,7 @@ wss.on('connection', ws => {
         if (r.hostConn && r.hostConn !== c.id) { const old = clients.get(r.hostConn); if (old) { old.room = null; old.role = null; } }
         r.hostConn = c.id; r.status = 'playing';
         c.room = r.id; c.role = 'host';
-        send(c, { t: 'hosting', room: r.id, name: r.name });
+        send(c, { t: 'hosting', room: r.id, name: r.name, start: r.start });
         // guests already waiting get (re)connected
         for (const [slot, p] of r.players) send(c, { t: 'guest-join', peer: p.conn, slot, name: p.user.username, loadout: p.loadout });
         return broadcastLobby();
@@ -356,7 +362,7 @@ wss.on('connection', ws => {
         if (!r || c.role !== 'host') return;
         r.boot = JSON.stringify({ t: 'net-boot', lang: String(m.lang || 'en'), blood: m.blood === 'red' ? 'red' : 'green',
                                  host: r.hostUser.username, files: m.files || {},
-                                 profile: typeof m.profile === 'string' ? m.profile : null });
+                                 profile: typeof m.profile === 'string' ? m.profile : null, start: r.start });
         r.log = []; r.logBytes = 0; r.logFrames = 0;
         for (const p of r.players.values()) {
           if (p.synced) { send(clients.get(p.conn), { t: 'net-restart' }); p.synced = false; }

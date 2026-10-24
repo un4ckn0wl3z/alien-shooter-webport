@@ -104,13 +104,25 @@ static FILE *fh(uint32_t h) {
     return files[i].f;
 }
 
+// --start (main.c): the first map the game loads, maps\logo.map (named in the exe), and its script are replaced
+// with the chosen level's, so the game skips the logo and the main menu. Once another map loads, this is over.
+char g_start_map[64];
+static const char *start_redirect(const char *name, char *alt) {
+    if (!g_start_map[0]) return name;
+    if (!strcasecmp(name, "maps\\logo.map")) return g_start_map;
+    if (!strcasecmp(name, "maps\\logo.lgc")) { snprintf(alt, 64, "%.*slgc", (int)strlen(g_start_map) - 3, g_start_map); return alt; }
+    return name;
+}
+
 static void k_CreateFileA(void) {
     const char *name = GSTR(ARG(0));
+    char alt[64];
     uint32_t access = ARG(1), disp = ARG(4);
     int write = (access & 0x40000000u) != 0;
     char path[1024];
     FILE *f = NULL;
     if (!write) {
+        name = start_redirect(name, alt);
         if (fs_resolve(name, path, sizeof path, 0)) f = fopen(path, "rb");
         // remember which map is loaded (profile.c ignores the main menu's inventory resets)
         size_t nl = strlen(name);
@@ -119,6 +131,7 @@ static void k_CreateFileA(void) {
             const char *b = name + nl;
             while (b > name && b[-1] != '\\' && b[-1] != '/') b--;
             snprintf(g_current_map, 64, "%s", b);
+            if (g_start_map[0] && strcasecmp(name, g_start_map)) g_start_map[0] = 0;
         }
     } else {
         char rpath[1024];

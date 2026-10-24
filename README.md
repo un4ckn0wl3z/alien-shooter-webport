@@ -178,6 +178,14 @@ game in their own browser at full quality; only the players' input travels betwe
 - **Server** (`server/server.js`, Node 22.13 or later, SQLite via `node:sqlite`).
   - Accounts: scrypt-hashed passwords, session tokens, match history.
   - Lobby: online players and a server browser of running games (max 4 players).
+- **Start at a level.** The lobby's "Host a game" form can start the game straight in a level of the original
+  campaign, either expansion ("Fight for Life", "Experiment") or survival, at a chosen difficulty, skipping the logo
+  and the menus; "Play solo" does the same alone. The list and the mission names (English or Thai) come from the
+  install (`server/levels.js`; the expansions' ending scenes are left out). The game takes it as
+  `--start <mode>:<level>:<difficulty>` (also `PORT_START`): `src/main.c` sets the registry values the main menu
+  would (game type, level, difficulty) and `src/kernel32.c` hands the game that level's map and script when it asks
+  for its first map, `maps\logo.map`. The room keeps the choice, so every player's game starts the same way. After
+  that level the game goes on as usual (shop, next level).
 - **Leaving.** The game page's Exit button (bottom right) asks first, then: solo, it writes the saves and the
   account's inventory and goes back to the lobby; a host's "Close server" ends the game for every player at
   once; a guest's "Leave game" goes back to the lobby while the host's game drops that hero and goes on.

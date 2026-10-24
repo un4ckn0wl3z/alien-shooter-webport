@@ -82,6 +82,9 @@
   // ?room=<id>&role=host|guest: online play (see src/netplay.c). Without them: solo.
   var params = new URLSearchParams(location.search);
   var coopRoom = params.get('room'), coopRole = params.get('role');
+  // ?start=<mode>:<level>:<difficulty> (lobby): straight into that level, skipping the logo and the menus. An
+  // online game's start comes from its room on the server instead, the same for every player.
+  function startArgs(spec) { return /^[a-z0-9]+:\d{1,2}:[0-2]$/.test(spec || '') ? ['--start', spec] : []; }
   var isGuest = !!coopRoom && coopRole === 'guest' && window.Net && Net.signedIn();
   var isHost = !!coopRoom && coopRole === 'host' && window.Net && Net.signedIn();
 
@@ -153,7 +156,7 @@
     canvas.focus();
     if (isHost) { startHosting(lang); return; }
     profileStart(false).then(function () {
-      Module.callMain(['--lang', lang, '--blood', savedBlood()]);
+      Module.callMain(['--lang', lang, '--blood', savedBlood()].concat(startArgs(params.get('start'))));
       fit();
     });
   }
@@ -302,7 +305,7 @@
     players[0] = { name: Net.username + ' (you)', state: '' };
     panel.dataset.title = 'Hosting';
     renderPanel();
-    Net.on('hosting', function (m) { panel.dataset.title = 'Hosting ' + esc(m.name); renderPanel(); })
+    Net.on('hosting', function (m) { panel.dataset.title = 'Hosting ' + esc(m.name); renderPanel(); begin(m.start); })
        .on('guest-join', function (m) {
          // the guest's weapons, ammo and armour from their account: "weapon bits,armour,ammo0,...,ammo9"
          var l = m.loadout, kit = l ? [l.weapons.reduce(function (b, w, i) { return b | (w ? 1 << i : 0); }, 0), l.armour].concat(l.ammo).join(',') : '';
@@ -322,8 +325,8 @@
        .on('desync', function (m) { notes.push(esc(m.name) + ' went out of sync at frame ' + m.frame); renderPanel(); })
        .on('error', function (m) { notes.push('Online: ' + esc(m.msg)); renderPanel(); })
        .on('disconnected', function () { panel.dataset.title = 'Lobby connection lost, reconnecting…'; renderPanel(); });
-    Net.connect(function () {
-      Net.send({ t: 'host', room: coopRoom });
+    Net.connect(function () { Net.send({ t: 'host', room: coopRoom }); });
+    function begin(start) {      // once the server has the room (its reply says where the game starts)
       if (started) return;
       started = true;
       Module.netOnBundle = function (bytes) { Net.sendBinary(bytes); };
@@ -332,11 +335,11 @@
       // the host's inventory as the game starts goes into the boot package: every player's game reads the same
       profileStart(true).then(function (inventory) {
         Net.send({ t: 'net-boot', lang: lang, blood: savedBlood(), files: readSaveFiles(), profile: inventory });
-        Module.callMain(['--lang', lang, '--blood', savedBlood()]);
+        Module.callMain(['--lang', lang, '--blood', savedBlood()].concat(startArgs(start)));
         keepRunningInBackground();
         fit();
       });
-    });
+    }
   }
 
   // ---------------------------------------------------------------- online play: guest
@@ -366,7 +369,8 @@
     Module.ccall('net_configure', null, ['number', 'number'], [2, guest.slot]);
     if (guest.boot.profile) Module.ccall('profile_set', null, ['string', 'number'], [guest.boot.profile, 1]);   // the host's, read-only
     Module.ccall('coop_net_set_local_name', null, ['string'], [guest.boot.host]);
-    Module.callMain(['--lang', guest.boot.lang, '--blood', guest.boot.blood === 'red' ? 'red' : 'green']);   // the host's choice
+    Module.callMain(['--lang', guest.boot.lang, '--blood', guest.boot.blood === 'red' ? 'red' : 'green']
+                    .concat(startArgs(guest.boot.start)));   // the host's choices
     showExit(guest.boot.lang);
     keepRunningInBackground();
     canvas.classList.add('guest');
