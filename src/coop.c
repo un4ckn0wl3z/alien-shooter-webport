@@ -44,6 +44,7 @@ static Slot slots[COOP_MAX_PLAYERS];
 static char local_name[48] = "P1";
 static GFunc orig_control;
 static int test_mode, test_players;
+static uint32_t test_doors[32]; static int n_test_doors;   // doors a guest came near (test harness)
 static int per_player_views;   // render all players' views into a 2x2 grid (native test: PORT_COOP_SPLIT=1)
 static int views_active(void) { return per_player_views && coop_player_count() > 1; }
 
@@ -288,6 +289,39 @@ static void run_test_script(void) {
             uint32_t app = app_obj(), vid = guest_call_this(VID_LOOKUP_FN, app, 1, (uint32_t)x);
             uint32_t u = vid ? guest_call_this(R32(R32(app) + 32), app, 6, vid, fbits((float)F32(h + 48) + 150), fbits((float)F32(h + 52)), fbits((float)F32(h + 56)), 0u, 0u) : 0;
             host_log("spawn: monster %d -> %08x army %u hp %d\n", x, u, u ? unit_action(u, ACT_GET_ARMY, 0, 0, 0) : 0, u ? (int32_t)unit_action(u, 87, 0, 0, 0) : 0);
+        }
+        else if ((!strcmp(cmd, "goto") || !strcmp(cmd, "near")) && h) {
+            // goto:P:nvid  move player P onto the nearest unit of that type; near:P:nvid  log those within 400 px
+            uint32_t world = R32(0x00492B6Cu), best = 0;
+            double bd = 1e18;
+            // world +52: every object (count +4, array +12); +56/+64: the units
+            for (int list = 0; world && list < 2; list++)
+            for (uint32_t k = 0, n = list ? R32(world + 56) : R32(world + 52 + 4), arr = list ? R32(world + 64) : R32(world + 52 + 12); arr && k < n; k++) {
+                uint32_t u = R32(arr + 4 * k), v = u ? R32(u + 28) : 0;
+                if (!v || (int)R32(v + 4) != x) continue;
+                double dx = F32(u + 48) - F32(h + 48), dy = F32(u + 52) - F32(h + 52), d = dx * dx + dy * dy;
+                if (cmd[0] == 'n' && d < 400.0 * 400) host_log("near %d: unit %08x at %.0f,%.0f,%.0f dist %.0f%c", x, u, F32(u + 48), F32(u + 52), F32(u + 56), sqrt(d), 10);
+                if (d < bd) { bd = d; best = u; }
+            }
+            if (cmd[0] == 'g' && best) unit_action(h, ACT_CHANGE_COOR, (uint32_t)(int)F32(best + 48), (uint32_t)(int)F32(best + 52), (uint32_t)(int)F32(h + 56));
+            if (cmd[0] == 'g') host_log("goto %d: %s%c", x, best ? "moved" : "none found", 10);
+        }
+        else if (!strcmp(cmd, "doors")) {   // the doors a guest came near: position and height (< 0 = opening)
+            for (int k = 0; k < n_test_doors; k++)
+                host_log("door %08x type %d at %.0f,%.0f z %.0f%c", test_doors[k], (int)R32(R32(test_doors[k] + 28) + 4), F32(test_doors[k] + 48), F32(test_doors[k] + 52), F32(test_doors[k] + 56), 10);
+        }
+        else if (!strcmp(cmd, "objs")) {    // how many world objects of each type
+            uint32_t world = R32(0x00492B6Cu), n = world ? R32(world + 52 + 4) : 0, arr = world ? R32(world + 52 + 12) : 0;
+            static uint16_t cnt[2048]; memset(cnt, 0, sizeof cnt);
+            for (uint32_t k = 0; arr && k < n; k++) { uint32_t u = R32(arr + 4 * k), v = u ? R32(u + 28) : 0; if (v && R32(v + 4) < 2048) cnt[R32(v + 4)]++; }
+            host_log("objs:");
+            for (int i = 0; i < 2048; i++) if (cnt[i]) host_log(" %d x%d", i, cnt[i]);
+            host_log("\n");
+        }
+        else if (!strcmp(cmd, "stat") && h) {   // stat:P  player P's health, weapons and ammo
+            host_log("stat P%d: at %.0f,%.0f,%.0f hp %d weapons", p + 1, F32(h + 48), F32(h + 52), F32(h + 56), (int)unit_action(h, 87 /*ACT_GET_HP*/, 0, 0, 0));
+            for (int i = 0; i < 10; i++) if (unit_action(h, 56, 260u + (uint32_t)i, 0, 0)) host_log(" %d:%d", i, (int)unit_action(h, 92, (uint32_t)i, 0, 0));
+            host_log("\n");
         }
         else if (!strcmp(cmd, "units")) {   // dump every unit (to compare runs)
             uint32_t world = R32(0x00492B6Cu), n = world ? R32(world + 56) : 0, arr = world ? R32(world + 64) : 0;
@@ -629,9 +663,11 @@ static void set_hidden(uint32_t sp, int hidden) {
 }
 static int sprite_vid(uint32_t sp) { uint32_t v = sp ? R32(sp + 28) : 0; return v ? (int)R32(v + 4) : -1; }
 // returns 0 if the bar isn't the one the script makes (then the caller falls back to the drawn HUD)
-static int set_native_guest_hud(int s) {
-    uint32_t app = app_obj(), n = R32(app + 628), arr = R32(app + 636), h = flagman(s);
-    uint32_t weap[10] = {0}, ammo[10] = {0}, hp_text = 0, ammo_text = 0, armour_text = 0, armour_pict = 0;
+// the status bar sprites the script made (CreateStateBar); 0 if the bar isn't the usual one
+typedef struct { uint32_t weap[10], ammo[10], hp_text, ammo_text, armour_text, armour_pict; } HudSprites;
+static int hud_find(HudSprites *hs) {
+    uint32_t app = app_obj(), n = app ? R32(app + 628) : 0, arr = app ? R32(app + 636) : 0;
+    uint32_t *weap = hs->weap, *ammo = hs->ammo, hp_text = 0, ammo_text = 0, armour_text = 0, armour_pict = 0;
     uint32_t w710[16], w745[16]; int n710 = 0, n745 = 0;
     for (uint32_t k = 0; arr && k < n && k < 200; k++) {
         uint32_t sp = R32(arr + 4 * k);
@@ -645,6 +681,7 @@ static int set_native_guest_hud(int s) {
         else if (v == 4 && z >= 500) ammo_text = sp;                     // the selected weapon's ammo
     }
     if (n710 != 10 || n745 != 10 || !hp_text) return 0;
+    hs->hp_text = hp_text; hs->ammo_text = ammo_text; hs->armour_text = armour_text; hs->armour_pict = armour_pict;
     // the rows top to bottom are weapon keys 1..9, 0
     for (int pass = 0; pass < 2; pass++) {
         uint32_t *src = pass ? w745 : w710, *dst = pass ? ammo : weap;
@@ -656,6 +693,25 @@ static int set_native_guest_hud(int s) {
             src[best] = 0;
         }
     }
+    return 1;
+}
+// which weapons show and their ammo bars, for hero h (as CreateStateBar and AddAmmo set them)
+static void hud_show_weapons(const HudSprites *hs, uint32_t h) {
+    for (int i = 0; i < 10; i++) {
+        int owned = unit_action(h, ACT_HAVE_ITEM, 260u + (uint32_t)i, 0, 0) != 0;
+        set_hidden(hs->weap[i], !owned); set_hidden(hs->ammo[i], !owned);
+        uint32_t wvid = vid_ptr(10 + (uint32_t)i);
+        int32_t maxa = wvid ? (int32_t)guest_call_this(MAX_AMMO_FN, wvid, 0) : 0;
+        int32_t have = (int32_t)unit_action(h, ACT_GET_AMMO, (uint32_t)i, 0, 0);
+        if (owned && maxa > 0) unit_action(hs->ammo[i], ACT_CHANGE_DIR_, (uint32_t)(int32_t)((int64_t)have * 248 / maxa), 0, 0);
+    }
+}
+static int set_native_guest_hud(int s) {
+    HudSprites hs;
+    uint32_t h = flagman(s);
+    if (!hud_find(&hs)) return 0;
+    uint32_t *weap = hs.weap, *ammo = hs.ammo, hp_text = hs.hp_text, ammo_text = hs.ammo_text;
+    uint32_t armour_text = hs.armour_text, armour_pict = hs.armour_pict;
     char buf[32];
     if (!h || (int32_t)unit_action(h, ACT_GET_HP_, 0, 0, 0) <= 0) {
         // dead, waiting to respawn: health 0 and no armour, as the script shows it, and no weapons (the column
@@ -678,14 +734,7 @@ static int set_native_guest_hud(int s) {
         WF32(ammo[sel] + 48, F32(ammo[sel] + 48) + SHIFT_WEAPON);
         if (ammo_text) WF32(ammo_text + 52, F32(ammo[sel] + 52) + 3);
     }
-    for (int i = 0; i < 10; i++) {
-        int owned = unit_action(h, ACT_HAVE_ITEM, 260u + (uint32_t)i, 0, 0) != 0;
-        set_hidden(weap[i], !owned); set_hidden(ammo[i], !owned);
-        uint32_t wvid = vid_ptr(10 + (uint32_t)i);
-        int32_t maxa = wvid ? (int32_t)guest_call_this(MAX_AMMO_FN, wvid, 0) : 0;
-        int32_t have = (int32_t)unit_action(h, ACT_GET_AMMO, (uint32_t)i, 0, 0);
-        if (owned && maxa > 0) unit_action(ammo[i], ACT_CHANGE_DIR_, (uint32_t)(int32_t)((int64_t)have * 248 / maxa), 0, 0);
-    }
+    hud_show_weapons(&hs, h);
     snprintf(buf, sizeof buf, "%d", (int32_t)unit_action(h, ACT_GET_HP_, 0, 0, 0));
     hud_set_text(hp_text, buf);
     snprintf(buf, sizeof buf, "%d", (int32_t)unit_action(h, ACT_GET_AMMO, (uint32_t)sel, 0, 0));
@@ -705,6 +754,61 @@ static int set_native_guest_hud(int s) {
     }
     set_hidden(armour_pict, !armour); set_hidden(armour_text, !armour);
     return 1;
+}
+
+// ---------------------------------------------------------------- world objects for every player
+// The level scripts give a world object's behaviour to a function per object type (F<type>_<event>, e.g.
+// F605_0 for a door, F210_0 for a medkit, F302_0 for an ammo box) that the engine calls for the object
+// (0x40F430, app->CallScript(function, unit, ...)). Those functions only ever check the host's hero, Flagman(0):
+// a door opens when it is near, an item is picked up when it is near. With guests, while the engine runs such a
+// function for an object, Flagman(0) is the player hero nearest to that object, so doors open for anyone and
+// items go to whoever reaches them. Not for the players' own heroes, the drone (it follows the host) or the
+// gun turret the host can climb into (it moves the host's armour into the team's inventory).
+static uint32_t flagman_override;      // Flagman(0) for the script function running now (0 = the real one)
+static int script_object_player(uint32_t unit) {
+    if (coop_player_count() < 2 || unit < 0x10000u || unit >= GUEST_SIZE - 256) return 0;
+    uint32_t v = R32(unit + 28);
+    if (v < 0x10000u || v >= GUEST_SIZE - 64) return 0;
+    uint32_t nvid = R32(v + 4);
+    if (vid_ptr(nvid) != v) return 0;                  // not a unit
+    if (nvid == 290 || nvid == 350 || nvid == 357) return 0;
+    int best = 0; double bd = -1;
+    for (int i = 0; i < COOP_MAX_PLAYERS; i++) {
+        uint32_t h = flagman(i);
+        if (!h || (i > 0 && !slots[i].active)) continue;
+        if (h == unit) return 0;                       // a player's own hero
+        if ((int32_t)unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0) <= 0) continue;
+        double dx = F32(h + 48) - F32(unit + 48), dy = F32(h + 52) - F32(unit + 52), d = dx * dx + dy * dy;
+        if (bd < 0 || d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+void f_40f430(void);
+void host_call_script(void) {        // __thiscall(app; function, unit, a, b), pops 16 bytes
+    uint32_t ecx = R.ecx, esp = R.esp, unit = R32(R.esp + 8);
+    int s = script_object_player(unit);              // (calls into the engine, which changes ecx)
+    R.ecx = ecx; R.esp = esp;
+    if (s <= 0) { f_40f430(); return; }
+    uint32_t prev = flagman_override, nvid = R32(R32(unit + 28) + 4);
+    if ((nvid == 605 || nvid == 607 || nvid == 418) && n_test_doors < 32) {   // for the "doors" test command (and the switch)
+        int k; for (k = 0; k < n_test_doors && test_doors[k] != unit; k++) {}
+        if (k == n_test_doors) test_doors[n_test_doors++] = unit;
+    }
+    flagman_override = flagman(s);
+    f_40f430();
+    flagman_override = prev;
+    // a weapon or ammo pickup also updates the status bar from Flagman(0): put the host's weapons back on it
+    if ((nvid >= 260 && nvid <= 269) || (nvid >= 300 && nvid <= 309)) {
+        HudSprites hs;
+        uint32_t h0 = flagman(0), eax = R.eax, esp1 = R.esp;
+        if (h0 && hud_find(&hs)) hud_show_weapons(&hs, h0);
+        R.eax = eax; R.esp = esp1;
+    }
+}
+void f_40e620(void);
+void host_get_flagman(void) {        // __thiscall(app; index), pops 4 bytes
+    if (flagman_override && (R32(R.esp + 4) & 3) == 0) { R.eax = flagman_override; R.esp += 8; return; }
+    f_40e620();
 }
 
 // rendered text, cached by content (numbers change often, so the least recently used entry is reused)

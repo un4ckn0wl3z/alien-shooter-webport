@@ -106,5 +106,7 @@ void host_player_messages(void);
 void host_render_views(void);
 void host_frame_input(void);
 void host_find_target(void);
+void host_call_script(void);
+void host_get_flagman(void);
 
 #include "rec_funcs.h"

@@ -149,6 +149,16 @@ game in their own browser at full quality; only the players' input travels betwe
 - **Aliens hunt every player.** The engine's target search only ever looks at player 1's hero for the aliens.
   With guests present the port runs it once per player and keeps the nearest target, so aliens attack whoever
   is closest, guests included.
+- **Doors, switches and pickups work for every player.** The level scripts give each world object type a
+  function (`F<type>_<event>`: a door, a switch, a medkit, an ammo box, a weapon...) that the engine calls for
+  the object, and those functions only check the host's hero, `Flagman(0)`: on its own a guest could not open a
+  door, flip a switch or pick anything up. The port wraps the engine's script call (0x40F430) and `GetFlagman`
+  (0x40E620): while the function for an object runs, `Flagman(0)` is the living player hero nearest to that
+  object, so doors open for anyone near them and items go to whoever reaches them. The players' own heroes, the
+  drone (it follows the host) and the gun turret (it moves the host's armour into the team's inventory) are left
+  to the host. Money, lives, dynamite and implants are the team's, as in the game (money is saved to the host's
+  account); weapons, ammo, health and armour go to the player who picks them up. The level's own main script,
+  including reaching the exit, still follows the host.
 - **Lockstep** (`src/netplay.c`). The engine is deterministic given its input; it even ships a demo recorder
   that stores only the game time and the input. So the host plays normally and, after each frame's message pump,
   packs that frame's input into a small bundle: the host's own input block, each guest's latest input (cursor in

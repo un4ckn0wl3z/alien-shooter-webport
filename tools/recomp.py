@@ -51,7 +51,9 @@ HOOKS = {0x405003: ('host_tact_loop', 0x405012),
          0x405199: ('host_frame_input', 0x40519e)}      # online play: per-frame input exchange (src/netplay.c)
 # WRAPS: guest function -> host function that direct calls go to instead; the original is still emitted (and
 # reachable from the host function as f_<address>), so the host function can call it.
-WRAPS = {0x444a80: 'host_find_target'}   # online co-op: aliens pick a target among all players (src/coop.c)
+WRAPS = {0x444a80: 'host_find_target',   # online co-op: aliens pick a target among all players (src/coop.c)
+         0x40f430: 'host_call_script',   # co-op: a world object's script sees the player nearest to it ...
+         0x40e620: 'host_get_flagman'}   # ... as Flagman(0), so guests open doors and pick up items too
 HLE = {}
 for f in D['funcs']:
     if f['name'] in HLE_BY_NAME:
