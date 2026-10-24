@@ -96,5 +96,6 @@ void hle_memcpy(void); void hle_memset(void); void hle_strlen(void);
 void hle_setjmp3(void); void hle_longjmp(void);
 void host_tact_loop(void);
 void host_text_glyph(void);
+void host_player_messages(void);
 
 #include "rec_funcs.h"

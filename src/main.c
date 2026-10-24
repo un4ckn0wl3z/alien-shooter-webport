@@ -56,6 +56,20 @@ static int tact_once(void) {
     Regs save = R;
     R.ecx = app;
     R.esp -= 4; W32(R.esp, RET_MAGIC);
+    if (getenv("PORT_DUMP_PLAYERS") && host_frame_count() == (uint32_t)atoi(getenv("PORT_DUMP_PLAYERS"))) {
+        static int done;
+        if (!done) {
+            done = 1;
+            host_log("app %08x flags %08x local player %u\n", app, R32(app + 12), R32(app + 572));
+            for (int i = 0; i < 4; i++) {
+                uint32_t p = R32(app + 576 + 4 * i), vt = p ? R32(p) : 0;
+                host_log("player %d obj %08x vtbl %08x flagman %08x +36 %08x\n", i, p, vt, p ? R32(p + 16) : 0, p ? R32(p + 36) : 0);
+                if (vt) { host_log("  methods:"); for (int k = 0; k < 12; k++) host_log(" %08x", R32(vt + 4 * k)); host_log("\n"); }
+                uint32_t u = p ? R32(p + 16) : 0;
+                if (u) { uint32_t uvt = R32(u); host_log("  unit vtbl %08x:", uvt); for (int k = 0; k < 24; k++) host_log(" %08x", R32(uvt + 4 * k)); host_log("\n"); }
+            }
+        }
+    }
     uint64_t t0 = SDL_GetPerformanceCounter();
     call_ind(R32(R32(app) + 12));
     uint32_t r = R.eax;
@@ -100,6 +114,7 @@ void host_tact_loop(void) {
 #endif
 }
 
+void coop_init(void);
 static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 
 // ---------------------------------------------------------------- language selection
@@ -203,6 +218,7 @@ int main(int argc, char **argv) {
         host_log("Cannot load %s. Pass the game directory as the first argument.\n", exe);
         return 1;
     }
+    coop_init();
     runtime_run_entry(GAME_ENTRY);
     host_shutdown();
     return 0;

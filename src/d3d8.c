@@ -1,6 +1,7 @@
 // Direct3D 8 emulation on OpenGL ES 2 / WebGL.
 #include "host.h"
 #include "gl.h"
+#include "coop.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +29,8 @@ int gl_load_all(void) {
 extern SDL_Window *g_window;
 static SDL_GLContext g_ctx;
 static int gl_is_es = 1;
-static GLuint present_prog, present_vbo, gamma_tex;
+static GLuint present_prog, present_vbo, gamma_tex, overlay_prog, white_tex;
+static GLint overlay_u_tex, overlay_u_color;
 static GLint present_u_tex, present_u_gamma, present_u_usegamma;
 static int use_gamma;
 static int vp_x, vp_y, vp_w, vp_h;      // letterbox in window coordinates
@@ -93,6 +95,21 @@ void gfx_window_created(SDL_Window *w) {
     present_u_tex = glGetUniformLocation(present_prog, "u_tex");
     present_u_gamma = glGetUniformLocation(present_prog, "u_gamma");
     present_u_usegamma = glGetUniformLocation(present_prog, "u_usegamma");
+    overlay_prog = link_program(
+        "attribute vec4 a_pos; varying vec2 v_uv;\n"
+        "void main() { gl_Position = vec4(a_pos.xy, 0.0, 1.0); v_uv = a_pos.zw; }\n",
+        "varying vec2 v_uv; uniform sampler2D u_tex; uniform vec4 u_color;\n"
+        "void main() { gl_FragColor = texture2D(u_tex, v_uv) * u_color; }\n");
+    overlay_u_tex = glGetUniformLocation(overlay_prog, "u_tex");
+    overlay_u_color = glGetUniformLocation(overlay_prog, "u_color");
+    {
+        static const uint8_t white[4] = { 255, 255, 255, 255 };
+        glGenTextures(1, &white_tex);
+        glBindTexture(GL_TEXTURE_2D, white_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
     glGenBuffers(1, &present_vbo);
     glGenTextures(1, &gamma_tex);
     glBindTexture(GL_TEXTURE_2D, gamma_tex);
@@ -1003,7 +1020,46 @@ static void maybe_screenshot(void) {
     free(rgba);
     host_log("screenshot %s\n", path);
 }
+// ---------------------------------------------------------------- host overlay (drawn over the finished frame)
+unsigned d3d_texture_from_rgba(unsigned old, const uint8_t *rgba, int w, int h) {
+    GLuint t = old;
+    if (!t) glGenTextures(1, &t);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
+}
+// Draw into the back buffer at D3D screen coordinates; tex 0 = solid colour.
+void d3d_draw_overlay(unsigned tex, float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
+    glBindFramebuffer(GL_FRAMEBUFFER, D.fbo);
+    glViewport(0, 0, D.bb_w, D.bb_h);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
+    glColorMask(1, 1, 1, 1);
+    glEnable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(overlay_prog);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex ? tex : white_tex);
+    glUniform1i(overlay_u_tex, 0);
+    glUniform4f(overlay_u_color, r, g, b, a);
+    float W = (float)D.bb_w, H = (float)D.bb_h;
+    float qa = x0 / W * 2 - 1, qb = x1 / W * 2 - 1, qc = y0 / H * 2 - 1, qd = y1 / H * 2 - 1;
+    float q[] = { qa, qc, 0, 0,  qb, qc, 1, 0,  qa, qd, 0, 1,  qb, qd, 1, 1 };
+    glBindBuffer(GL_ARRAY_BUFFER, present_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STREAM_DRAW);
+    for (int i = 1; i < 5; i++) glDisableVertexAttribArray(i);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, 0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+uint32_t d3d_backbuffer_size(void) { return (D.bb_w << 16) | D.bb_h; }
+
 static void dev_Present(void) {
+    coop_draw_overlay();
     maybe_screenshot();
     present_to_window();
     D.frames++;

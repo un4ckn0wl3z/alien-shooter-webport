@@ -22,3 +22,7 @@ thirdparty/
 lang/th/
 lang/th_texts.py
 lang/th_text/
+
+# Co-op server runtime files
+server/node_modules/
+server/data/

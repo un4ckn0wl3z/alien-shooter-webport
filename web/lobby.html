@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alien Shooter Co-op Lobby</title>
+<style>
+  :root { --bg: #0b0c0e; --panel: #15171b; --line: #262a30; --fg: #d8dbe0; --muted: #808792; --accent: #6fbf3f; --warn: #e0a040; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .06em; text-transform: uppercase; }
+  header .note { color: var(--muted); font-size: 12px; }
+  header .spacer { flex: 1; }
+  main { max-width: 1080px; margin: 0 auto; padding: 20px 16px; display: grid; grid-template-columns: 1fr 280px; gap: 16px; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
+  .full { grid-column: 1 / -1; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num { white-space: nowrap; }
+  .empty { color: var(--muted); padding: 10px 0; }
+  button, .btn { background: var(--accent); color: #0b0c0e; border: 0; border-radius: 4px; padding: 7px 14px; font-weight: 600;
+                 cursor: pointer; font-size: 13px; text-decoration: none; display: inline-block; }
+  button.secondary, .btn.secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  button:disabled { opacity: .45; cursor: default; }
+  input, select { background: #0e1013; color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 7px 9px; font-size: 13px; }
+  input:focus, select:focus { outline: 1px solid var(--accent); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row > input { flex: 1; min-width: 140px; }
+  #auth { max-width: 380px; margin: 60px auto; }
+  #auth .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  #auth form { display: grid; gap: 9px; }
+  .error { color: #ff7a6e; min-height: 1.2em; font-size: 13px; }
+  .online li { list-style: none; padding: 5px 0; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px; }
+  .online { padding: 0; margin: 0; }
+  .online small { color: var(--muted); text-align: right; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 6px; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+  .badge.playing { color: var(--accent); border-color: #3d5c2a; }
+  .players span { display: inline-block; margin-right: 6px; }
+  footer { max-width: 1080px; margin: 0 auto 30px; padding: 0 16px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Alien Shooter co-op</h1>
+  <span class="note">Research and educational build. Bring your own copy of the game.</span>
+  <span class="spacer"></span>
+  <span id="me" class="note"></span>
+  <a class="btn secondary" href="/play/">Play solo</a>
+  <button id="logout" class="secondary" hidden>Sign out</button>
+</header>
+
+<div id="auth" hidden>
+  <section>
+    <div class="tabs">
+      <button id="tab-login">Sign in</button>
+      <button id="tab-register" class="secondary">Register</button>
+    </div>
+    <form id="auth-form">
+      <input id="username" placeholder="Username" autocomplete="username" required minlength="2" maxlength="20">
+      <input id="password" type="password" placeholder="Password (6+ characters)" autocomplete="current-password" required minlength="6">
+      <button id="auth-submit" type="submit">Sign in</button>
+      <div class="error" id="auth-error"></div>
+    </form>
+  </section>
+</div>
+
+<main id="lobby" hidden>
+  <section>
+    <h2>Server browser</h2>
+    <table>
+      <thead><tr><th>Game</th><th>Host</th><th>Players</th><th>Status</th><th></th></tr></thead>
+      <tbody id="rooms"></tbody>
+    </table>
+    <div id="rooms-empty" class="empty">No games running. Create one below.</div>
+    <h2 style="margin-top:18px">Host a game</h2>
+    <form id="create" class="row">
+      <input id="room-name" placeholder="Game name" maxlength="32">
+      <select id="room-max">
+        <option value="4">4 players</option><option value="3">3 players</option><option value="2">2 players</option>
+      </select>
+      <button type="submit">Create and play</button>
+    </form>
+    <p class="note" style="color:var(--muted);font-size:12px;margin:8px 0 0">
+      The host runs the game and streams it to the other players, who can join at any time (up to 4 players in total).
+      Enemies get tougher as more players join.
+    </p>
+  </section>
+  <section>
+    <h2>Online now <span id="online-count"></span></h2>
+    <ul class="online" id="online"></ul>
+  </section>
+  <section class="full">
+    <h2>Recent games</h2>
+    <table>
+      <thead><tr><th>Game</th><th>Host</th><th>Started</th><th>Length</th><th>Peak players</th></tr></thead>
+      <tbody id="recent"></tbody>
+    </table>
+  </section>
+</main>
+<footer>Not affiliated with or endorsed by the game's developer or publisher.</footer>
+
+<script src="/net.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+  let mode = 'login';
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function setMode(m) {
+    mode = m;
+    $('tab-login').className = m === 'login' ? '' : 'secondary';
+    $('tab-register').className = m === 'register' ? '' : 'secondary';
+    $('auth-submit').textContent = m === 'login' ? 'Sign in' : 'Create account';
+    $('password').autocomplete = m === 'login' ? 'current-password' : 'new-password';
+    $('auth-error').textContent = '';
+  }
+  $('tab-login').onclick = () => setMode('login');
+  $('tab-register').onclick = () => setMode('register');
+  $('auth-form').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const r = await Net.api('/api/' + (mode === 'login' ? 'login' : 'register'), { username: $('username').value, password: $('password').value });
+      Net.saveLogin(r.token, r.username);
+      enterLobby();
+    } catch (err) { $('auth-error').textContent = err.message; }
+  };
+  $('logout').onclick = () => { Net.logout(); location.reload(); };
+
+  function renderLobby(m) {
+    $('online-count').textContent = '(' + m.online.length + ')';
+    $('online').innerHTML = m.online.map(u => '<li><span><span class="dot"></span>' + esc(u.name) + '</span><small>' + esc(u.status) + '</small></li>').join('')
+      || '<li class="empty">Nobody else is online.</li>';
+    $('rooms-empty').hidden = m.rooms.length > 0;
+    $('rooms').innerHTML = m.rooms.map(r => {
+      const full = r.players.length >= r.max, mine = r.host === Net.username;
+      const action = mine ? '<a class="btn secondary" href="/play/?room=' + r.id + '&role=host">Resume hosting</a>'
+                          : '<button data-join="' + r.id + '"' + (full ? ' disabled' : '') + '>' + (full ? 'Full' : 'Join') + '</button>';
+      return '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.host) + '</td><td class="num players">' +
+        r.players.map((p, i) => '<span style="color:' + Net.COLORS[i] + '">' + esc(p) + '</span>').join('') +
+        ' <span class="badge">' + r.players.length + '/' + r.max + '</span></td><td><span class="badge ' + r.status + '">' +
+        esc(r.status) + '</span></td><td>' + action + '</td></tr>';
+    }).join('');
+    document.querySelectorAll('[data-join]').forEach(b => b.onclick = () => { location.href = '/guest.html?room=' + b.dataset.join; });
+  }
+  async function loadRecent() {
+    try {
+      const s = await Net.api('/api/stats');
+      $('recent').innerHTML = s.recent.map(r => {
+        const len = r.ended_at ? Math.round((r.ended_at - r.started_at) / 60000) + ' min' : 'running';
+        return '<tr><td>' + esc(r.room_name) + '</td><td>' + esc(r.host) + '</td><td>' + new Date(r.started_at).toLocaleString() +
+          '</td><td>' + len + '</td><td>' + r.peak_players + '</td></tr>';
+      }).join('') || '<tr><td colspan="5" class="empty">No games yet.</td></tr>';
+    } catch (e) {}
+  }
+  function enterLobby() {
+    $('auth').hidden = true; $('lobby').hidden = false; $('logout').hidden = false;
+    $('me').textContent = 'Signed in as ' + Net.username;
+    $('room-name').placeholder = Net.username + "'s game";
+    Net.on('lobby', renderLobby)
+       .on('auth-failed', () => { Net.logout(); location.reload(); })
+       .on('created', m => { location.href = '/play/?room=' + m.room + '&role=host'; })
+       .on('error', m => alert(m.msg));
+    Net.connect(() => Net.send({ t: 'lobby' }));
+    loadRecent(); setInterval(loadRecent, 15000);
+  }
+  $('create').onsubmit = e => {
+    e.preventDefault();
+    Net.send({ t: 'create', name: $('room-name').value, max: Number($('room-max').value) });
+  };
+  if (Net.signedIn()) enterLobby(); else { $('auth').hidden = false; setMode('login'); }
+</script>
+</body>
+</html>

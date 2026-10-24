@@ -1,0 +1,11 @@
+{
+  "name": "alien-shooter-webport-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lobby, accounts and co-op signalling server for the Alien Shooter web port (research use only)",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "ws": "^8.18.0" }
+}

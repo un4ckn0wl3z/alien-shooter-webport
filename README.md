@@ -129,6 +129,43 @@ the choice is remembered), or natively from the picker shown on first start; `--
   The translations are derived from the game's text, so they are not in this repository. Write them in
   `lang/th_texts.py` (UTF-8 tables `STRINGS_INI` and `TEXTS`) and run `python lang/make_th.py` to build `lang/th/`.
 
+## Online co-op (up to 4 players)
+
+The original game is single-player. This port adds online co-op for the web build:
+
+- **In the engine** (`src/coop.c`). The engine already keeps four player objects, each with a hero ("flagman")
+  and a `Control(input*)` method that it calls every frame. Guests get their own hero, spawned next to the host's,
+  and their own input state fed into that call. Each hero gets a coloured label and a health bar. Guest heroes
+  respawn about 3 s after dying and are held inside the host's screen. Enemy health scales with the number of
+  players: ×1.75, ×2.5 and ×3.25 for 2, 3 and 4 players.
+- **Networking.** The host runs the game in the browser and streams its canvas and game audio to each guest with
+  WebRTC. Guests send keyboard and mouse input back on a data channel. Guests can join at any time, including
+  mid-level, and don't need to load the game data.
+- **Server** (`server/server.js`, Node 22.13 or later, SQLite via `node:sqlite`).
+  - Accounts: scrypt-hashed passwords, session tokens, match history.
+  - Lobby: online players, a server browser of running games (max 4 players), and relaying of WebRTC signalling.
+  - Hosting: it also serves the lobby (`/`), the guest viewer (`/guest.html`) and the web build (`/play/`).
+
+```bash
+cd server && npm install
+node server.js --port 8080
+```
+
+Open http://localhost:8080, register, then either **Create and play** (you host) or **Join** a game in the
+browser. **Play solo** opens the normal single-player game. The database is `server/data/lobby.sqlite`.
+
+Limits:
+- Connections are peer-to-peer using public STUN only, with no TURN relay. Players behind strict NAT or
+  firewalls may fail to connect; LAN and most home connections work.
+- Guests see the host's camera. The host's tab must stay in the foreground, because background tabs stop
+  rendering frames.
+- The script logic still treats the host as the main player: game over, the shop and saves follow the host.
+- Not yet tested end to end: level transitions with guests connected, and long sessions. Inside the browser pane
+  used during development, host and guest could only be checked one tab at a time.
+
+Native testing without a network: `PORT_COOP_TEST=<frame>,<n>` adds `n` bot players after that frame, and
+`PORT_COOP_NETTEST=<frame>` drives one guest through the same input path the web host uses.
+
 ## Debugging aids
 
 - `port.log` (or the browser console) shows the shim log, unimplemented calls and the `perf:` frame-time and heap lines.

@@ -28,7 +28,7 @@ ASSETS  = --preload-file $(GAME)/AlienShooter.exe@/game/AlienShooter.exe \
 
 LDFLAGS = -O2 -sUSE_SDL=2 -sINITIAL_MEMORY=512MB -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=2GB \
           -sSTACK_SIZE=8MB -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sENVIRONMENT=web \
-          -sEXPORTED_RUNTIME_METHODS=callMain -lidbfs.js \
+          -sEXPORTED_RUNTIME_METHODS=callMain,ccall,cwrap -lidbfs.js \
           --pre-js web/prejs.js --shell-file web/shell.html $(ASSETS)
 
 GEN_SRC = $(wildcard gen/rec_*.c)

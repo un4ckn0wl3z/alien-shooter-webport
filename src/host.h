@@ -11,6 +11,7 @@ void host_shutdown(void);
 uint32_t guest_call(uint32_t fn, int nargs, ...);
 uint32_t guest_call_this(uint32_t fn, uint32_t self, int nargs, ...);
 uint32_t host_frame_count(void);
+GFunc host_override(uint32_t addr, GFunc fn);
 uint32_t host_thunk(GFunc fn, const char *name);
 uint32_t host_resolve_import(const char *dll, const char *name);
 

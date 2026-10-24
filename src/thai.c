@@ -303,6 +303,58 @@ static void draw_thai(uint32_t vid, uint32_t a1, uint32_t code) {
     last_vid = vid; last_pen = pen; last_adv = g->adv; last_base_y = base_y; last_upper = 0;
 }
 
+// ---------------------------------------------------------------- free text (co-op name labels)
+static uint32_t utf8_next(const char **s) {
+    const unsigned char *p = (const unsigned char *)*s;
+    uint32_t c = *p++;
+    if (c >= 0xF0 && p[0] && p[1] && p[2]) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
+    else if (c >= 0xE0 && p[0] && p[1]) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
+    else if (c >= 0xC0 && p[0]) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
+    *s = (const char *)p;
+    return c;
+}
+
+// Render UTF-8 text (Latin and Thai) with a dark outline into a new RGBA image. Returns 0 if no font.
+int text_render(const char *utf8, float px_height, const uint8_t rgb[3], uint8_t **out, int *ow, int *oh) {
+    if (!load_font()) return 0;
+    float scale = stbtt_ScaleForPixelHeight(&font, px_height);
+    int asc, desc, gap;
+    stbtt_GetFontVMetrics(&font, &asc, &desc, &gap);
+    int base = (int)(asc * scale) + 2, H = (int)((asc - desc) * scale) + 4;
+    // measure
+    float pen = 0; const char *s = utf8;
+    while (*s) { uint32_t c = utf8_next(&s); int adv, lsb; stbtt_GetCodepointHMetrics(&font, c, &adv, &lsb); pen += adv * scale; }
+    int W = (int)pen + 6;
+    float *alpha = calloc((size_t)W * H, sizeof(float));
+    pen = 2; s = utf8;
+    while (*s) {
+        uint32_t c = utf8_next(&s);
+        int adv, lsb, w, h, xo, yo;
+        stbtt_GetCodepointHMetrics(&font, c, &adv, &lsb);
+        unsigned char *bm = stbtt_GetCodepointBitmap(&font, scale, scale, c, &w, &h, &xo, &yo);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            int X = (int)pen + xo + x, Y = base + yo + y;
+            if (X >= 0 && Y >= 0 && X < W && Y < H) { float a = bm[y * w + x] / 255.0f; if (a > alpha[Y * W + X]) alpha[Y * W + X] = a; }
+        }
+        if (bm) stbtt_FreeBitmap(bm, NULL);
+        pen += adv * scale;
+    }
+    uint8_t *img = calloc((size_t)W * H, 4);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        float a = alpha[y * W + x], o = 0;
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+            int X = x + dx, Y = y + dy;
+            if (X >= 0 && Y >= 0 && X < W && Y < H && alpha[Y * W + X] > o) o = alpha[Y * W + X];
+        }
+        float A = a + o * 0.9f * (1 - a);
+        uint8_t *d = img + ((size_t)y * W + x) * 4;
+        if (A > 0) { for (int k = 0; k < 3; k++) d[k] = (uint8_t)(rgb[k] * a / A); d[3] = (uint8_t)(A * 255); }
+    }
+    free(alpha);
+    *out = img; *ow = W; *oh = H;
+    return 1;
+}
+
 // recompiler hook at 0x448f4d: "call [edx+0xc]" with ecx = font VID and the glyph state pushed
 void host_text_glyph(void) {
     uint32_t vid = R.ecx, a1 = R32(R.esp);

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alien Shooter Co-op Guest</title>
+<style>
+  :root { --bg: #000; --fg: #d8dbe0; --muted: #808792; --accent: #6fbf3f; --panel: #15171b; --line: #262a30; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  video { display: block; background: #000; cursor: crosshair; outline: none; }
+  #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+             background: rgba(5, 6, 8, .9); text-align: center; padding: 16px; }
+  #overlay h1 { margin: 0; font-size: 22px; letter-spacing: .06em; text-transform: uppercase; }
+  #status { color: var(--muted); max-width: 520px; }
+  #bar { position: fixed; left: 10px; bottom: 10px; display: flex; gap: 8px; align-items: center; font-size: 12px; opacity: .55; }
+  #bar:hover { opacity: 1; }
+  #bar .tag { padding: 3px 8px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
+  button, a.btn { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 5px 11px; cursor: pointer;
+                  font-size: 12px; text-decoration: none; }
+  #start { display: none; background: var(--accent); color: #0b0c0e; border: 0; font-size: 15px; padding: 9px 22px; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="stage"><video id="video" autoplay playsinline tabindex="0"></video></div>
+<div id="overlay">
+  <h1 id="title">Joining…</h1>
+  <div id="status">Connecting to the lobby…</div>
+  <button id="start">Click to start</button>
+  <a class="btn" href="/">Back to the lobby</a>
+</div>
+<div id="bar"><span class="tag" id="who"></span><span class="tag" id="net">connecting</span>
+  <button id="fs">Fullscreen</button><a class="btn" href="/">Leave</a></div>
+
+<script src="/net.js"></script>
+<script>
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const video = $('video');
+  const room = new URLSearchParams(location.search).get('room');
+  let pc = null, dc = null, hostConn = 0, slot = 0;
+  if (!Net.signedIn()) location.href = '/';
+
+  function fit() {
+    const w = video.videoWidth || 640, h = video.videoHeight || 480;
+    const s = Math.min(innerWidth / w, innerHeight / h);
+    video.style.width = Math.floor(w * s) + 'px'; video.style.height = Math.floor(h * s) + 'px';
+  }
+  addEventListener('resize', fit); video.addEventListener('loadedmetadata', fit);
+  function status(t, title) { $('overlay').style.display = 'flex'; $('status').textContent = t; if (title) $('title').textContent = title; }
+
+  // ---------------------------------------------------------------- input -> host
+  const keys = new Set(); let buttons = 0, mx = 0.5, my = 0.5, pendingKey = 0, pendingChr = 0;
+  const KEYMAP = { KeyA: Net.INPUT.LEFT, ArrowLeft: Net.INPUT.LEFT, KeyD: Net.INPUT.RIGHT, ArrowRight: Net.INPUT.RIGHT,
+                   KeyW: Net.INPUT.UP, ArrowUp: Net.INPUT.UP, KeyS: Net.INPUT.DOWN, ArrowDown: Net.INPUT.DOWN };
+  function flags() {
+    let f = 0;
+    for (const k of keys) f |= KEYMAP[k] || 0;
+    if (buttons & 1) f |= Net.INPUT.FIRE;
+    if (buttons & 2) f |= Net.INPUT.MOVE;
+    return f;
+  }
+  function sendInput() {
+    if (!dc || dc.readyState !== 'open') return;
+    dc.send(JSON.stringify({ f: flags(), x: Math.round(mx * 65535), y: Math.round(my * 65535), k: pendingKey, c: pendingChr }));
+    pendingKey = pendingChr = 0;
+  }
+  setInterval(sendInput, 1000 / 60);
+  function vk(e) {
+    if (/^Digit\d$/.test(e.code)) return 48 + Number(e.code[5]);
+    if (/^Key[A-Z]$/.test(e.code)) return e.code.charCodeAt(3);
+    return { Space: 32, Enter: 13, Escape: 27, Tab: 9, ShiftLeft: 16, ShiftRight: 16, ControlLeft: 17, ControlRight: 17 }[e.code] || 0;
+  }
+  addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    keys.add(e.code);
+    if (!e.repeat) { pendingKey = vk(e); pendingChr = e.key.length === 1 ? e.key.charCodeAt(0) & 0xff : pendingKey; }
+    if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  });
+  addEventListener('keyup', e => keys.delete(e.code));
+  addEventListener('blur', () => { keys.clear(); buttons = 0; });
+  video.addEventListener('mousemove', e => {
+    const r = video.getBoundingClientRect();
+    mx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); my = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+  });
+  video.addEventListener('mousedown', e => { buttons |= e.button === 2 ? 2 : 1; e.preventDefault(); });
+  addEventListener('mouseup', e => { buttons &= e.button === 2 ? ~2 : ~1; });
+  video.addEventListener('contextmenu', e => e.preventDefault());
+  $('fs').onclick = () => document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+
+  // ---------------------------------------------------------------- WebRTC (the host makes the offer)
+  function setupPeer(from) {
+    if (pc) pc.close();
+    hostConn = from;
+    pc = new RTCPeerConnection({ iceServers: Net.ICE });
+    pc.onicecandidate = e => { if (e.candidate) Net.send({ t: 'signal', to: hostConn, data: { ice: e.candidate } }); };
+    pc.ontrack = e => {
+      if (video.srcObject !== e.streams[0]) video.srcObject = e.streams[0];
+      video.play().then(() => { $('overlay').style.display = 'none'; video.focus(); })
+                  .catch(() => { status('Your browser blocked autoplay.', 'Ready'); $('start').style.display = 'inline-block'; });
+    };
+    pc.ondatachannel = e => { dc = e.channel; dc.onopen = () => { $('net').textContent = 'connected'; }; };
+    pc.onconnectionstatechange = () => {
+      $('net').textContent = pc.connectionState;
+      if (pc.connectionState === 'failed') status('Could not connect to the host directly (strict NAT or firewall on one side).', 'Connection failed');
+    };
+  }
+  $('start').onclick = () => { video.play(); $('overlay').style.display = 'none'; video.focus(); };
+
+  Net.on('joined', m => {
+    slot = m.slot;
+    $('who').innerHTML = '<span style="color:' + Net.COLORS[slot] + '">P' + (slot + 1) + ' ' + Net.username + '</span> in ' + m.name;
+    status('Waiting for ' + m.host + "'s game to connect…", m.name);
+  })
+  .on('signal', async m => {
+    const d = m.data;
+    if (d.offer) {
+      setupPeer(m.from);
+      await pc.setRemoteDescription(d.offer);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      Net.send({ t: 'signal', to: m.from, data: { answer: pc.localDescription } });
+    } else if (d.ice && pc) {
+      try { await pc.addIceCandidate(d.ice); } catch (e) {}
+    }
+  })
+  .on('room-closed', m => { if (pc) pc.close(); status(m.reason + '. The game has ended.', 'Game over'); })
+  .on('error', m => status(m.msg, 'Cannot join'))
+  .on('auth-failed', () => { location.href = '/'; })
+  .on('disconnected', () => { $('net').textContent = 'lobby offline'; });
+  Net.connect(() => Net.send({ t: 'join', room }));
+</script>
+</body>
+</html>

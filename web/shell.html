@@ -25,6 +25,9 @@
   #tools:hover { opacity: 1; }
   #tools button { background: var(--panel); color: var(--fg); border: 1px solid #2a2e34; border-radius: 4px;
                   padding: 5px 10px; cursor: pointer; font-size: 12px; }
+  #coop { display: none; position: fixed; left: 10px; top: 10px; padding: 8px 11px; border-radius: 5px; font-size: 12px;
+          background: rgba(12, 13, 16, .78); border: 1px solid #2a2e34; line-height: 1.6; max-width: 260px; }
+  #coop a { color: var(--accent); }
   kbd { background: var(--panel); border: 1px solid #2a2e34; border-radius: 3px; padding: 0 4px; }
 </style>
 </head>
@@ -42,6 +45,8 @@
     <kbd>1</kbd>–<kbd>9</kbd> weapons · <kbd>F</kbd> flashlight · <kbd>Esc</kbd> menu. Saves are kept in this browser.</div>
 </div>
 <div id="tools"><button id="fs">Fullscreen</button></div>
+<div id="coop"></div>
+<script src="/net.js"></script>
 <script>
   var canvas = document.getElementById('canvas');
   var overlay = document.getElementById('overlay');
@@ -100,6 +105,86 @@
     canvas.focus();
     Module.callMain(['--lang', lang]);
     fit();
+    if (coopRoom && coopRole === 'host') startHosting();
+  }
+
+  // ---------------------------------------------------------------- online co-op (host side)
+  // The host's game streams its canvas and audio to each guest over WebRTC; guests send input back on a data
+  // channel, which drives player slots 2-4 in the engine (src/coop.c).
+  var params = new URLSearchParams(location.search);
+  var coopRoom = params.get('room'), coopRole = params.get('role');
+  function startHosting() {
+    if (!window.Net || !Net.signedIn()) return;
+    var panel = document.getElementById('coop');
+    var peers = {};   // conn id -> { pc, dc, slot, name, state }
+    var stream = null, audioAdded = false;
+    var netInput = Module.cwrap('coop_net_input', null, ['number', 'number', 'number', 'number', 'number', 'number']);
+    Module.ccall('coop_net_set_local_name', null, ['string'], [Net.username]);
+    function render(title) {
+      var rows = ['<b>' + (title || 'Hosting') + '</b>',
+                  '<span style="color:' + Net.COLORS[0] + '">P1 ' + Net.username + ' (you)</span>'];
+      Object.keys(peers).forEach(function (k) {
+        var p = peers[k];
+        rows.push('<span style="color:' + Net.COLORS[p.slot] + '">P' + (p.slot + 1) + ' ' + p.name + '</span> · ' + p.state);
+      });
+      panel.innerHTML = rows.join('<br>') + '<br><a href="/" target="_blank">Lobby</a>';
+      panel.style.display = 'block';
+    }
+    function mediaStream() {
+      if (!stream) stream = canvas.captureStream(60);
+      if (!audioAdded) {
+        try {
+          var S = Module.SDL2, ctx = S && S.audioContext, node = S && S.audio && S.audio.scriptProcessorNode;
+          if (ctx && node) {
+            var dest = ctx.createMediaStreamDestination();
+            node.connect(dest);
+            dest.stream.getAudioTracks().forEach(function (t) { stream.addTrack(t); });
+            audioAdded = true;
+          }
+        } catch (e) { console.warn('co-op: no audio for guests', e); }
+      }
+      return stream;
+    }
+    function drop(conn) {
+      var p = peers[conn];
+      if (!p) return;
+      Module.ccall('coop_net_leave', null, ['number'], [p.slot]);
+      try { p.pc.close(); } catch (e) {}
+      delete peers[conn];
+      render();
+    }
+    Net.on('hosting', function (m) { render('Hosting ' + m.name); })
+       .on('guest-join', async function (m) {
+         drop(m.peer);
+         var pc = new RTCPeerConnection({ iceServers: Net.ICE });
+         var p = peers[m.peer] = { pc: pc, dc: null, slot: m.slot, name: m.name, state: 'connecting' };
+         render();
+         mediaStream().getTracks().forEach(function (t) { pc.addTrack(t, stream); });
+         var dc = p.dc = pc.createDataChannel('input', { ordered: false, maxRetransmits: 0 });
+         dc.onmessage = function (e) {
+           var d; try { d = JSON.parse(e.data); } catch (err) { return; }
+           netInput(p.slot, d.f | 0, d.x | 0, d.y | 0, d.c | 0, d.k | 0);
+         };
+         pc.onicecandidate = function (e) { if (e.candidate) Net.send({ t: 'signal', to: m.peer, data: { ice: e.candidate } }); };
+         pc.onconnectionstatechange = function () {
+           p.state = pc.connectionState;
+           if (pc.connectionState === 'connected') Module.ccall('coop_net_join', null, ['number', 'string'], [p.slot, p.name]);
+           if (pc.connectionState === 'failed' || pc.connectionState === 'closed') drop(m.peer); else render();
+         };
+         var offer = await pc.createOffer();
+         await pc.setLocalDescription(offer);
+         Net.send({ t: 'signal', to: m.peer, data: { offer: pc.localDescription } });
+       })
+       .on('guest-leave', function (m) { drop(m.peer); })
+       .on('signal', async function (m) {
+         var p = peers[m.from];
+         if (!p) return;
+         if (m.data.answer) await p.pc.setRemoteDescription(m.data.answer);
+         else if (m.data.ice) { try { await p.pc.addIceCandidate(m.data.ice); } catch (e) {} }
+       })
+       .on('error', function (m) { render('Co-op: ' + m.msg); })
+       .on('disconnected', function () { render('Lobby connection lost, reconnecting…'); });
+    Net.connect(function () { Net.send({ t: 'host', room: coopRoom }); });
   }
   overlay.addEventListener('click', function () { start(savedLang()); });
   document.getElementById('fs').addEventListener('click', function () {

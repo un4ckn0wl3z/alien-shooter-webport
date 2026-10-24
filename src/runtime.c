@@ -241,6 +241,15 @@ void call_ind(uint32_t a) {
     host_fatal("indirect call to unknown address %08x", a);
 }
 
+// Replace the target of indirect calls (virtual methods, function pointers) to a guest function with a host
+// function; returns the original so the replacement can chain to it. Direct calls are not affected.
+GFunc host_override(uint32_t addr, GFunc fn) {
+    if (addr < TEXT_LO || addr >= TEXT_HI) return NULL;
+    GFunc old = disp[addr - TEXT_LO];
+    disp[addr - TEXT_LO] = fn;
+    return old;
+}
+
 // call a guest __thiscall method (this in ecx, args on stack); returns eax
 uint32_t guest_call_this(uint32_t fn, uint32_t self, int nargs, ...) {
     uint32_t args[16];
