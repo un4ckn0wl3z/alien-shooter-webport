@@ -38,6 +38,7 @@ extern const ShimDef shims_kernel32[], shims_user32[], shims_gdi32[], shims_misc
 
 // file system helpers (case-insensitive path mapping)
 int fs_resolve(const char *guest_path, char *out, int outsz, int for_write);
+int ini_get(const char *file, const char *sect, const char *key, char *out, int outsz);   // read a game INI value (overlay aware)
 extern char g_game_dir[512];
 
 // window / input (user32.c)

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <ctype.h>
 
 #define APP_PTR        0x00490738u
 #define CONTROL_FN     0x0043EA10u
@@ -48,6 +49,42 @@ static uint32_t flagman(int i) { uint32_t p = player_obj(i); return p ? R32(p + 
 static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static uint32_t unit_action(uint32_t unit, uint32_t act, uint32_t a, uint32_t b, uint32_t c) {
     return guest_call_this(R32(R32(unit) + 4), unit, 4, act, a, b, c);
+}
+
+// ---------------------------------------------------------------- per-player weapons
+// A hero's weapon is its child unit (+64), whose type is the weapon type (vid nvid 10 + slot). But the slot the
+// engine treats as "current" lives in the hero *type* (vid+92, VID_LINK), which every soldier of type 9 shares:
+// weapon selection refuses to switch unless the child's type equals that link, and ACT_GET_AMMO/ACT_ADD_AMMO use
+// it to tell the live ammo counter from the stored ones. With one link for four heroes, only one player could
+// switch weapons and ammo pickups went to the wrong slot. So before the engine acts for a guest's hero the link is
+// pointed at that hero's own weapon, and afterwards put back to the host's, which the status bar script reads.
+#define HERO_ACTION_FN 0x00454800u   // soldier Action(act, a, b, c), vtable slot 1
+#define MAX_AMMO_FN    0x0043A200u   // vid->MaxAmmo() (VID_AMMO); 999999 = unlimited
+static GFunc orig_hero_action;
+static uint32_t host_weapon;          // the host hero's weapon type, kept while the host is dead
+
+static uint32_t vid_ptr(uint32_t nvid) {
+    uint32_t app = app_obj();
+    return app && nvid < R32(app + 692) ? R32(app + 696 + 4 * nvid) : 0;
+}
+static uint32_t weapon_type(uint32_t hero) { uint32_t w = hero ? R32(hero + 64) : 0; return w ? R32(w + 28) : 0; }
+static void link_weapon(uint32_t type) { uint32_t t = vid_ptr(HERO_VID); if (t && type) W32(t + 92, type); }
+static void link_host_weapon(void) {
+    uint32_t w = weapon_type(flagman(0));
+    if (w) host_weapon = w;
+    link_weapon(host_weapon);
+}
+static int is_guest_hero(uint32_t unit) {
+    for (int s = 1; s < COOP_MAX_PLAYERS; s++) if (slots[s].active && unit && unit == flagman(s)) return 1;
+    return 0;
+}
+static void hero_action_wrapper(void) {
+    uint32_t self = R.ecx, t = vid_ptr(HERO_VID), w = is_guest_hero(self) ? weapon_type(self) : 0;
+    if (!t || !w) { orig_hero_action(); return; }
+    uint32_t old = R32(t + 92);
+    W32(t + 92, w);
+    orig_hero_action();
+    W32(t + 92, old);
 }
 
 static int bal_dirty(void);
@@ -169,6 +206,29 @@ static void run_test_script(void) {
         uint32_t h = (p >= 0 && p < COOP_MAX_PLAYERS) ? flagman(p) : 0;
         if (!strcmp(cmd, "tp") && h) unit_action(h, ACT_CHANGE_COOR, (uint32_t)x, (uint32_t)y, (uint32_t)(int)F32(h + 56));
         else if (!strcmp(cmd, "kill") && h) unit_action(h, ACT_DAMAGE, 999999u, 0u, 0u);
+        else if (!strcmp(cmd, "give") && h) { unit_action(h, 54 /*ACT_ADD_ITEM*/, (uint32_t)(260 + x), 0, 0); unit_action(h, 93 /*ACT_ADD_AMMO*/, 500u, (uint32_t)x, 0); }
+        else if (!strcmp(cmd, "gkey") && p > 0 && p < COOP_MAX_PLAYERS) { slots[p].in.key = (uint32_t)x; slots[p].in.chr = (uint32_t)x; }
+        else if (!strcmp(cmd, "weapons")) {
+            uint32_t vid9 = guest_call_this(VID_LOOKUP_FN, app_obj(), 1, HERO_VID), link = vid9 ? R32(vid9 + 92) : 0;
+            host_log("weapons: hero type link %08x (nvid %d)", link, link ? (int)R32(link + 4) : -1);
+            for (int i = 0; i < COOP_MAX_PLAYERS; i++) {
+                uint32_t u = flagman(i), c = u ? R32(u + 64) : 0, cv = c ? R32(c + 28) : 0;
+                host_log("  P%d child %08x nvid %d", i + 1, c, cv ? (int)R32(cv + 4) : -1);
+                if (!u) continue;
+                uint32_t inv = R32(u + 104), n = inv ? R32(inv + 48) : 0, arr = inv ? R32(inv + 56) : 0;
+                host_log(" items:");
+                for (uint32_t k = 0; k < n && k < 40; k++) host_log(" %d", (int)R32(arr + 4 * k));
+                host_log(" ammo:");
+                for (int k = 0; k < 10; k++) host_log(" %d", (int)unit_action(u, 92, (uint32_t)k, 0, 0));
+                host_log("\n");
+            }
+            uint32_t app = app_obj(), cnt = R32(app + 628), arr = R32(app + 636);
+            host_log("screen sprites: %u\n", cnt);
+            for (uint32_t k = 0; k < cnt && k < 200; k++) {
+                uint32_t sp = R32(arr + 4 * k), v = R32(sp + 28);
+                host_log("  %08x nvid %d at %.0f,%.0f,%.0f\n", sp, v ? (int)R32(v + 4) : -1, F32(sp + 48), F32(sp + 52), F32(sp + 56));
+            }
+        }
         else if (!strcmp(cmd, "join")) coop_set_slot(p, 1, p == 1 ? "BOT 2" : p == 2 ? "BOT 3" : "BOT 4");
         else if (!strcmp(cmd, "leave")) coop_set_slot(p, 0, NULL);
         host_log("test @%u: %s %d (hero %08x)\n", fr, cmd, p, h);
@@ -199,8 +259,12 @@ static void control_wrapper(void) {
             }
         }
     }
+    uint32_t hero = 0;
+    for (int i = 0; i < COOP_MAX_PLAYERS; i++) if (self == player_obj(i)) hero = flagman(i);
+    if (hero && hero != flagman(0)) link_weapon(weapon_type(hero));
     R.ecx = self;     // guest calls made above (spawning, actions) clobber ecx, which carries `this`
     orig_control();
+    if (hero && hero != flagman(0)) link_host_weapon();
 }
 
 void coop_set_input(int slot, const CoopInput *in) { if (slot > 0 && slot < COOP_MAX_PLAYERS) slots[slot].in = *in; }
@@ -220,6 +284,7 @@ void coop_set_slot(int slot, int active, const char *name) {
             guest_call_this(SET_FLAGMAN_FN, app, 2, (uint32_t)slot, 0u);
         }
         sl->hero = 0;
+        sl->camx = sl->camy = 0;
     }
 }
 void coop_set_local_name(const char *name) { snprintf(local_name, sizeof local_name, "%s", name); }
@@ -298,8 +363,176 @@ void d3d_draw_overlay(unsigned tex, float x0, float y0, float x1, float y1, floa
 static const uint8_t player_rgb[COOP_MAX_PLAYERS][3] = { {130, 230, 90}, {90, 170, 255}, {255, 210, 70}, {255, 110, 100} };
 static struct { char text[64]; unsigned tex; int w, h; } label[COOP_MAX_PLAYERS];
 
+// ---------------------------------------------------------------- guest HUD
+// In a guest's view the status bar parts that belong to the local player (health, weapon column, ammo, armour)
+// are hidden for that render pass, and the guest's own health, weapon and ammo are drawn in their place. The top
+// bar (score, lives, items) is shared by the team and stays.
+#define GFX_PTR_HUD 0x004B2C64u
+#define CURSOR_PTR 0x005DA550u       // the mouse cursor sprite, moved with the camera like the status bar
+#define UNIT_HIDDEN 0x10000u         // unit+40 flag set by ACT_SET_INVISIBLE
+static int view_player;              // whose view is being rendered (0 = host)
+static uint32_t hud_hidden[96][2];   // sprite, saved flags
+static int hud_nhidden;
+
+static int hud_part_is_personal(uint32_t sp) {
+    uint32_t v = R32(sp + 28);
+    if (!v) return 0;
+    int nvid = (int)R32(v + 4);
+    if (nvid == 710 || nvid == 741 || nvid == 745 || (nvid >= 724 && nvid <= 726)) return 1;   // weapons, ammo, health, armour
+    return nvid < 10 && F32(sp + 56) >= 500;    // the numbers drawn on those panels sit above them (z >= 500)
+}
+static void hide_sprite(uint32_t sp) {
+    if (!sp || hud_nhidden >= 96) return;
+    hud_hidden[hud_nhidden][0] = sp;
+    hud_hidden[hud_nhidden][1] = R32(sp + 40);
+    hud_nhidden++;
+    W32(sp + 40, R32(sp + 40) | UNIT_HIDDEN);
+}
+static void hide_personal_hud(void) {
+    uint32_t app = app_obj(), n = R32(app + 628), arr = R32(app + 636);
+    hud_nhidden = 0;
+    for (uint32_t k = 0; arr && k < n && k < 200; k++) {
+        uint32_t sp = R32(arr + 4 * k);
+        if (sp && hud_part_is_personal(sp)) hide_sprite(sp);
+    }
+    hide_sprite(R32(CURSOR_PTR));                 // the host's mouse cursor; a guest sees their own
+}
+static void restore_hud(void) {
+    while (hud_nhidden > 0) { hud_nhidden--; W32(hud_hidden[hud_nhidden][0] + 40, hud_hidden[hud_nhidden][1]); }
+}
+
+// rendered text, cached by content (numbers change often, so the least recently used entry is reused)
+typedef struct { char key[160]; unsigned tex; int w, h; uint32_t used; } TextTex;
+static TextTex text_cache[48];
+static const TextTex *text_tex(const char *s, float px, const uint8_t rgb[3]) {
+    static uint32_t tick;
+    char key[160];
+    snprintf(key, sizeof key, "%02x%02x%02x%.0f|%s", rgb[0], rgb[1], rgb[2], px, s);
+    TextTex *lru = &text_cache[0];
+    tick++;
+    for (int i = 0; i < (int)(sizeof text_cache / sizeof *text_cache); i++) {
+        TextTex *t = &text_cache[i];
+        if (t->tex && !strcmp(t->key, key)) { t->used = tick; return t; }
+        if (t->used < lru->used) lru = t;
+    }
+    uint8_t *img; int w, h;
+    if (!text_render(s, px, rgb, &img, &w, &h)) return NULL;
+    lru->tex = d3d_texture_from_rgba(lru->tex, img, w, h);
+    free(img);
+    lru->w = w; lru->h = h; lru->used = tick;
+    snprintf(lru->key, sizeof lru->key, "%s", key);
+    return lru;
+}
+// draws text with its left edge (align 0), centre (1) or right edge (2) at x and its top at y; returns the width
+static int draw_text(float x, float y, const char *s, float px, const uint8_t rgb[3], int align) {
+    const TextTex *t = text_tex(s, px, rgb);
+    if (!t) return 0;
+    x = floorf(x - (align == 1 ? t->w / 2.0f : align == 2 ? (float)t->w : 0));
+    y = floorf(y);
+    d3d_draw_overlay(t->tex, x, y, x + t->w, y + t->h, 1, 1, 1, 1);
+    return t->w;
+}
+static void draw_panel(float x0, float y0, float x1, float y1, const uint8_t rgb[3]) {
+    d3d_draw_overlay(0, x0, y0, x1, y1, 0.03f, 0.035f, 0.045f, 0.72f);
+    d3d_draw_overlay(0, x0, y0, x0 + 2, y1, rgb[0] / 255.0f, rgb[1] / 255.0f, rgb[2] / 255.0f, 0.95f);
+}
+static void draw_bar(float x0, float y0, float x1, float y1, float frac, const uint8_t rgb[3]) {
+    if (frac < 0) frac = 0;
+    if (frac > 1) frac = 1;
+    d3d_draw_overlay(0, x0, y0, x1, y1, 0, 0, 0, 0.6f);
+    d3d_draw_overlay(0, x0, y0, x0 + (x1 - x0) * frac, y1, rgb[0] / 255.0f, rgb[1] / 255.0f, rgb[2] / 255.0f, 1);
+}
+
+static int lang_is_thai(void) { extern char g_lang_dir[512]; return strstr(g_lang_dir, "th") != NULL; }
+
+// weapon names from strings.ini [items] Item260+slot ("WEAPON: shotgun"), as UTF-8
+static const char *weapon_name(int slot) {
+    static char names[10][96]; static int loaded[10], loaded_thai[10];
+    if (slot < 0 || slot > 9) return "";
+    int thai = lang_is_thai();
+    if (loaded[slot] && loaded_thai[slot] == thai) return names[slot];
+    loaded[slot] = 1; loaded_thai[slot] = thai;
+    char key[16], raw[256];
+    snprintf(key, sizeof key, "Item%d", 260 + slot);
+    if (!ini_get("Strings.ini", "items", key, raw, sizeof raw)) {
+        // the pistol (slot 1) is never sold, so it has no name in the game's text
+        snprintf(names[slot], sizeof names[slot], "%s", slot == 1 ? (thai ? "ปืนพก" : "PISTOL") : "?");
+        return names[slot];
+    }
+    const char *s = strchr(raw, ':');
+    s = s ? s + 1 : raw;
+    while (*s == ' ') s++;
+    char *o = names[slot], *end = names[slot] + sizeof names[slot] - 4;
+    for (; *s && o < end; s++) {
+        uint8_t c = (uint8_t)*s;
+        if (thai && c >= 0xA1 && c <= 0xFB) {        // TIS-620 -> U+0E01..U+0E5B
+            unsigned u = 0x0E00 + (c - 0xA0);
+            *o++ = (char)(0xE0 | (u >> 12)); *o++ = (char)(0x80 | ((u >> 6) & 0x3F)); *o++ = (char)(0x80 | (u & 0x3F));
+        } else if (c < 0x80) {
+            *o++ = (char)toupper(c);
+        }
+    }
+    *o = 0;
+    return names[slot];
+}
+
+#define ACT_GET_HP_    87
+#define ACT_HAVE_ITEM  56
+#define ACT_GET_AMMO   92
+static void draw_guest_hud(int s) {
+    uint32_t g = R32(GFX_PTR_HUD), h = flagman(s);
+    float W = g ? (float)F32(g + 576) : 640, H = g ? (float)F32(g + 580) : 480;
+    const uint8_t *col = player_rgb[s];
+    static const uint8_t white[3] = {235, 238, 242}, grey[3] = {120, 126, 134}, red[3] = {235, 70, 60};
+    int thai = lang_is_thai();
+    char buf[64];
+
+    // health, bottom left
+    float x0 = 8, y1 = H - 8, y0 = y1 - 40, x1 = x0 + 150;
+    draw_panel(x0, y0, x1, y1, col);
+    int hp = h ? (int32_t)unit_action(h, ACT_GET_HP_, 0, 0, 0) : 0;
+    int pct = h ? (int32_t)unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0) : 0;
+    if (!h || hp <= 0) {
+        uint32_t since = slots[s].dead_since, now = host_frame_count();
+        int left = since && now - since < 180 ? (int)((180 - (now - since)) / 60) + 1 : 0;
+        if (left) snprintf(buf, sizeof buf, thai ? "เกิดใหม่ใน %d" : "RESPAWN IN %d", left);
+        else snprintf(buf, sizeof buf, "%s", thai ? "กำลังเกิดใหม่" : "RESPAWNING");
+        draw_text(x0 + 12, y0 + 11, buf, 14, grey, 0);
+        return;
+    }
+    draw_text(x0 + 10, y0 + (thai ? 4 : 6), thai ? "พลังชีวิต" : "HEALTH", thai ? 13 : 10, grey, 0);
+    snprintf(buf, sizeof buf, "%d", hp);
+    draw_text(x1 - 8, y0 + 3, buf, 18, white, 2);
+    draw_bar(x0 + 10, y1 - 10, x1 - 8, y1 - 6, pct / 100.0f, pct < 30 ? red : col);
+
+    // current weapon and ammo, top left under the score bar
+    uint32_t wt = weapon_type(h);
+    int slot = wt ? (int)R32(wt + 4) - 10 : -1;
+    if (slot < 0 || slot > 9) return;
+    float wx0 = 8, wy0 = 22, wx1 = wx0 + 170, wy1 = wy0 + 48;
+    draw_panel(wx0, wy0, wx1, wy1, col);
+    draw_text(wx0 + 10, wy0 + (thai ? 3 : 5), weapon_name(slot), thai ? 13 : 11, col, 0);
+    int ammo = (int32_t)unit_action(h, ACT_GET_AMMO, (uint32_t)slot, 0, 0);
+    uint32_t wvid = vid_ptr(10 + (uint32_t)slot);
+    int maxa = wvid ? (int32_t)guest_call_this(MAX_AMMO_FN, wvid, 0) : 0;
+    if (maxa >= 999999) snprintf(buf, sizeof buf, "%s", thai ? "ไม่จำกัด" : "UNLIMITED");
+    else snprintf(buf, sizeof buf, "%d", ammo);
+    draw_text(wx1 - 8, wy0 + 17, buf, maxa >= 999999 ? (thai ? 13 : 11) : 16, white, 2);
+    draw_bar(wx0 + 10, wy1 - 9, wx1 - 8, wy1 - 5, maxa >= 999999 ? 1 : maxa > 0 ? (float)ammo / maxa : 0, col);
+    // the weapons this player owns, by their number key; the current one highlighted
+    float kx = wx0 + 10;
+    for (int k = 1; k <= 10; k++) {
+        int ws = k % 10;
+        if (!unit_action(h, ACT_HAVE_ITEM, 260u + (uint32_t)ws, 0, 0)) continue;
+        snprintf(buf, sizeof buf, "%d", ws);
+        kx += draw_text(kx, wy0 + 21, buf, 11, ws == slot ? white : grey, 0) + 5;
+    }
+    (void)W;
+}
+
 void coop_draw_overlay(void) {
     if (coop_player_count() < 2) return;
+    if (view_player > 0) draw_guest_hud(view_player);   // first, so the name labels stay on top
     for (int i = 0; i < COOP_MAX_PLAYERS; i++) {
         float x, y; int hp;
         if (!coop_label_pos(i, &x, &y, &hp)) continue;
@@ -354,13 +587,22 @@ void host_render_views(void) {
     uint32_t local = R32(app + 572);
     for (int s = 1; s < COOP_MAX_PLAYERS; s++) {
         uint32_t h = flagman(s);
-        if (!slots[s].active || !h) { d3d_clear_view(s); continue; }
-        float hx = (float)F32(h + 48), hy = (float)(F32(h + 52) - F32(h + 56));
+        // a dead guest (no hero until the respawn) keeps watching where they fell, with the countdown on the HUD
+        if (!slots[s].active || (!h && !slots[s].camx && !slots[s].camy)) { d3d_clear_view(s); continue; }
         W32(app + 572, (uint32_t)s);
-        guest_call_this(SET_CAMERA_FN, app, 3, fbits(hx), fbits(hy), 0u);
+        if (h) {
+            float hx = (float)F32(h + 48), hy = (float)(F32(h + 52) - F32(h + 56));
+            guest_call_this(SET_CAMERA_FN, app, 3, fbits(hx), fbits(hy), 0u);
+        } else {
+            guest_call_this(SET_CAMERA_FN, app, 3, fbits(slots[s].camx + scr_w * 0.5f), fbits(slots[s].camy + scr_h * 0.5f), 0x10000000u);
+        }
         slots[s].camx = (float)F32(app + 80); slots[s].camy = (float)F32(app + 84);
+        hide_personal_hud();
         guest_call_this(RENDER_FN, gfx, 1, arg);
+        restore_hud();
+        view_player = s;
         coop_draw_overlay();
+        view_player = 0;
         d3d_snapshot_view(s);
     }
     guest_call_this(SET_CAMERA_FN, app, 3, fbits(camx + scr_w * 0.5f), fbits(camy + scr_h * 0.5f), 0x10000000u);
@@ -376,6 +618,7 @@ void coop_init(void) {
 #endif
     coop_balance_on = getenv("PORT_COOP_NO_BALANCE") == NULL;
     orig_control = host_override(CONTROL_FN, control_wrapper);
+    orig_hero_action = host_override(HERO_ACTION_FN, hero_action_wrapper);
     for (int s = 0; s < COOP_MAX_PLAYERS; s++) slots[s].input = guest_static_alloc(64);
     const char *t = getenv("PORT_COOP_TEST");     // "frame[,players]": bots join after that frame
     if (t) {

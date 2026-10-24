@@ -488,7 +488,7 @@ static void k_GetTimeFormatA(void) {
 }
 
 // ---------------------------------------------------------------- INI files
-static int ini_get(const char *file, const char *sect, const char *key, char *out, int outsz) {
+int ini_get(const char *file, const char *sect, const char *key, char *out, int outsz) {
     char path[1024];
     if (!fs_resolve(file, path, sizeof path, 0)) return 0;
     FILE *f = fopen(path, "rb");

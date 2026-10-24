@@ -143,6 +143,15 @@ The original game is single-player. This port adds online co-op for the web buil
   index is switched to them for that pass. The views are composed into a 2×2 grid: the host page shows only the
   host's cell, and each guest crops theirs from the stream. Guest cursors are converted with their own camera.
   This costs roughly one render per extra player: about 13 ms per frame in the browser with two players.
+  A dead guest's view stays where they fell until they respawn.
+- **Per-player HUD and weapons.** In a guest's view, the status bar's personal parts (health, weapon column,
+  ammo, armour) are hidden for that pass. The guest's own health, current weapon, ammo and owned weapon keys
+  are drawn instead, or a respawn countdown while they are dead. The top bar (score, lives, items) is shared by
+  the team and stays. Weapon names come from the game's `strings.ini` in the chosen language.
+  The engine stores the "current weapon" in the hero type, which all four heroes share, so on its own only one
+  player could switch weapons and ammo pickups could land in the wrong slot. The port points it at each hero's
+  own weapon whenever the engine acts for that hero (its `Control` call and its `Action` method), then restores
+  the host's.
 - **Networking.** The host runs the game in the browser and streams its canvas and game audio to each guest with
   WebRTC. Guests send keyboard and mouse input back on a data channel. Guests can join at any time, including
   mid-level, and don't need to load the game data.
@@ -163,9 +172,9 @@ Limits:
 - Connections are peer-to-peer using public STUN only, with no TURN relay. Players behind strict NAT or
   firewalls may fail to connect; LAN and most home connections work.
 - The host's tab must stay in the foreground, because background tabs stop rendering frames.
-- The script logic still treats the host as the main player. Game over, the shop and saves follow the host, and
-  the HUD in every view (health, weapons, money) shows the host's values. Each guest's own health is on their
-  label.
+- The script logic still treats the host as the main player. Game over, the shop and saves follow the host.
+  Each guest hero starts every life with the pistol only; the shop and the inventory carried between levels
+  are the host's. Score and lives in the top bar are shared.
 - When the host dies, the game's own "nuke" death effect can also kill guests standing nearby. They respawn when
   the host is reborn.
 
@@ -183,7 +192,9 @@ Native test switches:
 - `PORT_COOP_TEST=<frame>,<n>` adds `n` bot players after that frame.
 - `PORT_COOP_SPLIT=1` shows the per-player grid in the native window.
 - `PORT_COOP_NETTEST=<frame>` drives one guest through the web host's input path.
-- `PORT_TEST_SCRIPT="frame:cmd:args;…"` scripts events (`tp:P:x,y`, `kill:P`, `join:S`, `leave:S`).
+- `PORT_TEST_SCRIPT="frame:cmd:args;…"` scripts events (`tp:P:x,y`, `kill:P`, `join:S`, `leave:S`,
+  `give:P:slot` gives a weapon with ammo, `gkey:S:char` presses a key for guest S, `weapons` logs each hero's
+  weapon, items and ammo).
 - `PORT_TEST_WATCH=a,b` logs the input state for frames a–b.
 
 ## Debugging aids
