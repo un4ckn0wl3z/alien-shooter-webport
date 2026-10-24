@@ -65,6 +65,11 @@
     <form id="auth-form">
       <input id="username" placeholder="Username" autocomplete="username" required minlength="2" maxlength="20">
       <input id="password" type="password" placeholder="Password (6+ characters)" autocomplete="current-password" required minlength="6">
+      <div id="captcha-row" class="row" hidden>
+        <img id="captcha-img" alt="Code to type" width="170" height="56" style="border-radius:4px;border:1px solid var(--line)">
+        <button type="button" id="captcha-new" class="secondary" title="Show a different code">New code</button>
+        <input id="captcha" placeholder="Type the code above" autocomplete="off" maxlength="8" style="flex-basis:100%">
+      </div>
       <button id="auth-submit" type="submit">Sign in</button>
       <div class="error" id="auth-error"></div>
     </form>
@@ -119,16 +124,35 @@
     $('auth-submit').textContent = m === 'login' ? 'Sign in' : 'Create account';
     $('password').autocomplete = m === 'login' ? 'current-password' : 'new-password';
     $('auth-error').textContent = '';
+    $('captcha-row').hidden = m !== 'register';
+    $('captcha').required = m === 'register';
+    if (m === 'register') newCaptcha();
   }
+  // registration needs the code from a captcha the server drew (server/captcha.js)
+  let captchaId = '';
+  async function newCaptcha() {
+    try {
+      const c = await Net.api('/api/captcha');
+      captchaId = c.id;
+      $('captcha-img').src = 'data:image/svg+xml;base64,' + btoa(c.svg);
+      $('captcha').value = '';
+    } catch (err) { $('auth-error').textContent = err.message; }
+  }
+  $('captcha-new').onclick = newCaptcha;
   $('tab-login').onclick = () => setMode('login');
   $('tab-register').onclick = () => setMode('register');
   $('auth-form').onsubmit = async e => {
     e.preventDefault();
     try {
-      const r = await Net.api('/api/' + (mode === 'login' ? 'login' : 'register'), { username: $('username').value, password: $('password').value });
+      const body = { username: $('username').value, password: $('password').value };
+      if (mode === 'register') Object.assign(body, { captchaId, captchaAnswer: $('captcha').value });
+      const r = await Net.api('/api/' + (mode === 'login' ? 'login' : 'register'), body);
       Net.saveLogin(r.token, r.username);
       enterLobby();
-    } catch (err) { $('auth-error').textContent = err.message; }
+    } catch (err) {
+      $('auth-error').textContent = err.message;
+      if (mode === 'register') newCaptcha();     // each code can be tried once
+    }
   };
   $('logout').onclick = () => { Net.logout(); location.reload(); };
 

@@ -62,6 +62,7 @@ db.exec(`
     left_at INTEGER
   );
 `);
+const captcha = require('./captcha');
 const inventory = require('./inventory').init(db, DATA_DIR, path.resolve(__dirname, '../lang/th'));
 const q = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
@@ -112,12 +113,31 @@ function serveFile(res, root, rel) {
   });
 }
 
+// the client's address (behind a reverse proxy on this machine, the address it forwarded)
+function clientIp(req) {
+  const a = req.socket.remoteAddress || '';
+  const local = a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+  return local && req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : a;
+}
+// at most 5 new accounts per address per hour
+const registrations = new Map();   // address -> [times]
+function registrationAllowed(ip) {
+  const now = Date.now(), recent = (registrations.get(ip) || []).filter(t => now - t < 3600e3);
+  if (recent.length >= 5) { registrations.set(ip, recent); return false; }
+  recent.push(now); registrations.set(ip, recent);
+  if (registrations.size > 50000) registrations.clear();
+  return true;
+}
+
 async function api(req, res, url) {
   try {
     const authUser = q.userByToken.get((req.headers.authorization || '').replace(/^Bearer /, ''));
     if (await inventory.api(req, res, url, authUser, readBody, sendJSON)) return;
+    if (req.method === 'GET' && url.pathname === '/api/captcha') return sendJSON(res, 200, captcha.create());
     if (req.method === 'POST' && url.pathname === '/api/register') {
-      const { username, password } = await readBody(req);
+      const { username, password, captchaId, captchaAnswer } = await readBody(req);
+      if (!captcha.check(captchaId, captchaAnswer)) return sendJSON(res, 400, { error: 'Wrong code, try the new one', captcha: true });
+      if (!registrationAllowed(clientIp(req))) return sendJSON(res, 429, { error: 'Too many new accounts from your address; try again later' });
       if (!validName(username)) return sendJSON(res, 400, { error: 'Username: 2-20 letters, digits, space, _ . -' });
       if (typeof password !== 'string' || password.length < 6) return sendJSON(res, 400, { error: 'Password: at least 6 characters' });
       if (q.userByName.get(username.trim())) return sendJSON(res, 409, { error: 'That username is taken' });
