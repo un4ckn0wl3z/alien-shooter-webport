@@ -233,11 +233,12 @@ static void choose_language(const char *arg) {
 }
 
 int main(int argc, char **argv) {
-    // options: --lang <code>; positional: [game dir] [save dir]
-    const char *lang_arg = NULL, *pos[2] = { NULL, NULL };
+    // options: --lang <code>, --blood red|green; positional: [game dir] [save dir]
+    const char *lang_arg = NULL, *blood_arg = getenv("PORT_BLOOD"), *pos[2] = { NULL, NULL };
     int npos = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--lang") && i + 1 < argc) lang_arg = argv[++i];
+        else if (!strcmp(argv[i], "--blood") && i + 1 < argc) blood_arg = argv[++i];
         else if (npos < 2) pos[npos++] = argv[i];
     }
 #ifdef __EMSCRIPTEN__
@@ -259,6 +260,14 @@ int main(int argc, char **argv) {
         return 1;
     }
     choose_language(lang_arg);
+    // The game shows green blood unless its registry value "Blood" is "1"; it has no menu option for it, so the
+    // port sets it from --blood (the level script reads it at every level start).
+    if (blood_arg) {
+        void reg_set_game_value(const char *name, const char *value);
+        int red = !strcmp(blood_arg, "red");
+        reg_set_game_value("Blood", red ? "1" : "0");
+        host_log("blood: %s\n", red ? "red" : "green");
+    }
     char exe[1024];
     snprintf(exe, sizeof exe, "%s/AlienShooter.exe", g_game_dir);
     if (!runtime_init(exe)) {

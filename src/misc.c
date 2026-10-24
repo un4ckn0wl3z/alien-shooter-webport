@@ -148,6 +148,19 @@ int reg_read_game_value(const char *name, char *out, int outsz) {
     }
     return 0;
 }
+// set one of the game's own values (a string) under its RegPath before it starts, e.g. the hidden "Blood" option
+void reg_set_game_value(const char *name, const char *value) {
+    reg_load();
+    int k = key_index("HKCU\\SOFTWARE\\SigmaTeam\\AlienShooter", 1);
+    if (k < 0) return;
+    int i;
+    for (i = 0; i < nvals; i++) if (vals[i].key == k && !strcasecmp(vals[i].name, name)) break;
+    if (i == nvals) { if (nvals >= MAXV) return; nvals++; }
+    vals[i].key = k; snprintf(vals[i].name, 64, "%s", name); vals[i].type = 1;
+    vals[i].len = (uint32_t)strlen(value) + 1;
+    memcpy(vals[i].data, value, vals[i].len);
+    reg_save();
+}
 static void a_RegQueryValueExA(void) {
     reg_load();
     int k = (int)ARG(0) - 0x100;

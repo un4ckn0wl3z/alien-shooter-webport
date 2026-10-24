@@ -129,6 +129,13 @@ the choice is remembered), or natively from the picker shown on first start; `--
   The translations are derived from the game's text, so they are not in this repository. Write them in
   `lang/th_texts.py` (UTF-8 tables `STRINGS_INI` and `TEXTS`) and run `python lang/make_th.py` to build `lang/th/`.
 
+## Blood colour
+
+The game shows green blood unless its registry value `Blood` is `1`; it has no menu option for it. The web start
+page has a green/red choice (remembered in the browser), and the native build takes `--blood red` (or
+`PORT_BLOOD=red`). In an online game every player uses the host's choice, which travels in the boot package:
+blood effects are game units, so every client must spawn the same ones.
+
 ## Online co-op (up to 4 players)
 
 The original game is single-player. This port adds online co-op for the web build. Every player runs the whole

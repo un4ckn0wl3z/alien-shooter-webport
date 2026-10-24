@@ -19,6 +19,10 @@
   #bar { width: min(360px, 80vw); height: 6px; background: var(--panel); border-radius: 3px; overflow: hidden; }
   #bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
   #langs { display: none; gap: 12px; }
+  #blood { display: none; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+  #blood button { padding: 4px 12px; font-size: 13px; color: var(--fg); background: var(--panel); border: 1px solid #2a2e34;
+                  border-radius: 4px; cursor: pointer; }
+  #blood button.on { border-color: var(--accent); color: var(--accent); }
   .play { padding: 10px 24px; font-size: 16px; color: var(--fg); background: var(--panel);
           border: 1px solid #2a2e34; border-radius: 4px; cursor: pointer; font-weight: 600; }
   .play.preferred { color: #0b0c0e; background: var(--accent); border-color: var(--accent); }
@@ -44,6 +48,10 @@
     <button class="play" data-lang="th">เล่นภาษาไทย</button>
     <button class="play" data-lang="en">Play in English</button>
   </div>
+  <div id="blood">เลือด / Blood:
+    <button data-blood="green">เขียว / Green</button>
+    <button data-blood="red">แดง / Red</button>
+  </div>
   <div id="help"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · left mouse fire · right mouse move ·
     <kbd>1</kbd>–<kbd>9</kbd> weapons · <kbd>F</kbd> flashlight · <kbd>Esc</kbd> menu. Saves are kept in this browser.</div>
 </div>
@@ -64,6 +72,18 @@
   var isGuest = !!coopRoom && coopRole === 'guest' && window.Net && Net.signedIn();
   var isHost = !!coopRoom && coopRole === 'host' && window.Net && Net.signedIn();
 
+  // The game shows green blood unless told otherwise; the choice is kept in this browser (an online host's
+  // choice applies to everyone in its game)
+  function savedBlood() { try { return localStorage.getItem('port_blood') === 'red' ? 'red' : 'green'; } catch (e) { return 'green'; } }
+  function showBlood() { document.querySelectorAll('#blood button').forEach(function (b) { b.classList.toggle('on', b.dataset.blood === savedBlood()); }); }
+  document.querySelectorAll('#blood button').forEach(function (b) {
+    b.addEventListener('click', function (e) {
+      e.stopPropagation();
+      try { localStorage.setItem('port_blood', b.dataset.blood); } catch (err) {}
+      showBlood();
+    });
+  });
+  showBlood();
   function savedLang() { try { return localStorage.getItem('port_lang') || 'th'; } catch (e) { return 'th'; } }
   document.querySelectorAll('.play').forEach(function (b) {
     if (b.dataset.lang === savedLang()) b.classList.add('preferred');
@@ -97,15 +117,16 @@
       if (isGuest) { guestRuntimeReady(); return; }
       statusEl.textContent = 'เลือกภาษา / Choose a language';
       langsEl.style.display = 'flex';
+      document.getElementById('blood').style.display = 'flex';
     },
     onGameExit: function () {
       overlay.style.display = 'flex';
-      langsEl.style.display = 'none';
+      langsEl.style.display = 'none'; document.getElementById('blood').style.display = 'none';
       statusEl.textContent = 'Game closed. Reload the page to play again.';
     },
     onAbort: function (what) {
       overlay.style.display = 'flex';
-      langsEl.style.display = 'none';
+      langsEl.style.display = 'none'; document.getElementById('blood').style.display = 'none';
       statusEl.textContent = 'The game stopped: ' + what + ' (see the browser console).';
     }
   };
@@ -118,7 +139,7 @@
     canvas.focus();
     if (isHost) { startHosting(lang); return; }
     profileStart(false).then(function () {
-      Module.callMain(['--lang', lang]);
+      Module.callMain(['--lang', lang, '--blood', savedBlood()]);
       fit();
     });
   }
@@ -246,8 +267,8 @@
       Module.ccall('coop_net_set_local_name', null, ['string'], [Net.username]);
       // the host's inventory as the game starts goes into the boot package: every player's game reads the same
       profileStart(true).then(function (inventory) {
-        Net.send({ t: 'net-boot', lang: lang, files: readSaveFiles(), profile: inventory });
-        Module.callMain(['--lang', lang]);
+        Net.send({ t: 'net-boot', lang: lang, blood: savedBlood(), files: readSaveFiles(), profile: inventory });
+        Module.callMain(['--lang', lang, '--blood', savedBlood()]);
         keepRunningInBackground();
         fit();
       });
@@ -281,7 +302,7 @@
     Module.ccall('net_configure', null, ['number', 'number'], [2, guest.slot]);
     if (guest.boot.profile) Module.ccall('profile_set', null, ['string', 'number'], [guest.boot.profile, 1]);   // the host's, read-only
     Module.ccall('coop_net_set_local_name', null, ['string'], [guest.boot.host]);
-    Module.callMain(['--lang', guest.boot.lang]);
+    Module.callMain(['--lang', guest.boot.lang, '--blood', guest.boot.blood === 'red' ? 'red' : 'green']);   // the host's choice
     keepRunningInBackground();
     canvas.classList.add('guest');
     canvas.focus();
@@ -291,7 +312,7 @@
     guest.behind = queued;
     if (queued > 30) {
       overlay.style.display = 'flex';
-      langsEl.style.display = 'none';
+      langsEl.style.display = 'none'; document.getElementById('blood').style.display = 'none';
       var total = frame + queued;
       barEl.style.width = (100 * frame / Math.max(1, total)).toFixed(1) + '%';
       statusEl.textContent = 'Catching up with the game… ' + Math.floor(100 * frame / Math.max(1, total)) + '%';

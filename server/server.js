@@ -346,7 +346,8 @@ wss.on('connection', ws => {
       case 'net-boot': {   // the host's game is starting: a new session (guests from an earlier one restart)
         const r = c.room && rooms.get(c.room);
         if (!r || c.role !== 'host') return;
-        r.boot = JSON.stringify({ t: 'net-boot', lang: String(m.lang || 'en'), host: r.hostUser.username, files: m.files || {},
+        r.boot = JSON.stringify({ t: 'net-boot', lang: String(m.lang || 'en'), blood: m.blood === 'red' ? 'red' : 'green',
+                                 host: r.hostUser.username, files: m.files || {},
                                  profile: typeof m.profile === 'string' ? m.profile : null });
         r.log = []; r.logBytes = 0; r.logFrames = 0;
         for (const p of r.players.values()) {
