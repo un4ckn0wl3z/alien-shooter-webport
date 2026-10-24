@@ -35,6 +35,7 @@ typedef struct {
     uint32_t dead_since;     // frame the hero died (0 = alive)
     uint32_t hero;           // last hero seen
     float camx, camy;        // this player's camera (top-left, world) when per-player views are on
+    int has_cam;             // camx/camy are set ((0,0) is a real camera position at a map's corner)
     uint32_t weapons, armour;  // online: the guest's loadout from their account (weapon bit mask, armour 1-3)
     int32_t ammo[10];
 } Slot;
@@ -197,7 +198,7 @@ static void fill_input(int s) {
     uint32_t app = app_obj();
     float camx = (float)F32(app + 80), camy = (float)F32(app + 84);
     CoopInput in = sl->in;
-    if (views_active() && (sl->camx || sl->camy)) { camx = sl->camx; camy = sl->camy; }
+    if (views_active() && sl->has_cam) { camx = sl->camx; camy = sl->camy; }
     if (in.world) {
         // online: the cursor arrives in world coordinates (converted with the guest's own camera)
         W32(sl->input + 0, in.flags);
@@ -299,6 +300,24 @@ static void run_test_script(void) {
             }
         }
         else if (!strcmp(cmd, "time")) host_log("time: [4905FC]=%08x [[4905FC]]=%08x [4905F8]=%f\n", R32(0x4905FCu), R32(0x4905FCu) < GUEST_SIZE ? R32(R32(0x4905FCu)) : 0, F32(0x4905F8u));
+        else if (!strcmp(cmd, "hud")) {     // the screen-attached status bar sprites: type, flags, position, fields
+            uint32_t app = app_obj(), n = R32(app + 628), arr = R32(app + 636);
+            for (uint32_t k = 0; arr && k < n && k < 200; k++) {
+                uint32_t sp = R32(arr + 4 * k), v = sp ? R32(sp + 28) : 0;
+                if (!sp) continue;
+                char extra[400]; int m = 0;
+                for (uint32_t o = 60; o < 160 && m < 380; o += 4) m += snprintf(extra + m, sizeof extra - (size_t)m, " %u:%x", o, R32(sp + o));
+                host_log("hud %u sp %08x vid %d flags %08x x %.1f y %.1f z %.1f |%s%c", k, sp, v ? (int)R32(v + 4) : -1, R32(sp + 40),
+                         F32(sp + 48), F32(sp + 52), F32(sp + 56), extra, 10);
+                if (v && R32(v + 4) < 10) {      // text sprites: what +112/+116 point at
+                    for (int o = 112; o <= 116; o += 4) {
+                        uint32_t q = R32(sp + (uint32_t)o);
+                        if (q < 0x10000 || q >= GUEST_SIZE - 64) continue;
+                        host_log("  +%d -> [%08x %08x %08x] '%.*s'%c", o, R32(q - 12), R32(q - 8), R32(q - 4), 24, (const char *)G + q, 10);
+                    }
+                }
+            }
+        }
         else if (!strcmp(cmd, "vids")) {    // list sprite types and the file each came from (finds strings in the vid struct)
             uint32_t app = app_obj(), n = R32(app + 692);
             for (uint32_t k = 0; k < n && k < 1200; k++) {
@@ -418,7 +437,7 @@ void coop_set_input_world(int slot, uint32_t flags, float wx, float wy, uint32_t
 // the camera (top-left, world) of the last view drawn for a player; the host's is the engine's own
 void coop_view_camera(int slot, float *x, float *y) {
     uint32_t app = app_obj();
-    if (slot > 0 && slot < COOP_MAX_PLAYERS && (slots[slot].camx || slots[slot].camy)) { *x = slots[slot].camx; *y = slots[slot].camy; return; }
+    if (slot > 0 && slot < COOP_MAX_PLAYERS && slots[slot].has_cam) { *x = slots[slot].camx; *y = slots[slot].camy; return; }
     *x = app ? (float)F32(app + 80) : 0; *y = app ? (float)F32(app + 84) : 0;
 }
 void coop_set_slot(int slot, int active, const char *name) {
@@ -437,7 +456,7 @@ void coop_set_slot(int slot, int active, const char *name) {
             guest_call_this(SET_FLAGMAN_FN, app, 2, (uint32_t)slot, 0u);
         }
         sl->hero = 0;
-        sl->camx = sl->camy = 0;
+        sl->camx = sl->camy = 0; sl->has_cam = 0;
         sl->weapons = sl->armour = 0;
         memset(sl->ammo, 0, sizeof sl->ammo);
     }
@@ -583,6 +602,111 @@ static void restore_hud(void) {
     while (hud_nhidden > 0) { hud_nhidden--; W32(hud_hidden[hud_nhidden][0] + 40, hud_hidden[hud_nhidden][1]); }
 }
 
+// Online, a guest's view uses the game's own status bar instead: inside that view's render pass, whose guest
+// memory writes are all undone afterwards (copy-on-write, netplay.c), the bar's sprites are set the way the
+// level script's DrawStateBar (Maps/common_statebar.lgc) would set them for the guest's hero: health and ammo
+// text, ammo bars, which weapons show, the selected weapon pushed out, the armour picture and its hit points.
+// The drawn HUD before this (draw_guest_hud) stays available: PORT_GUEST_HUD=port or coop_set_guest_hud(1).
+static int guest_hud_port;            // 1 = the port's own drawn guest HUD (the earlier design)
+#define ACT_GET_HP_    87
+#define ACT_HAVE_ITEM  56
+#define ACT_GET_AMMO   92
+#define ACT_SET_TEXT_     120         // var1 = const char ** (the string is copied)
+#define ACT_CHANGE_DIR_   60
+#define SHIFT_WEAPON      67          // how far the script pushes out the selected weapon's icon and ammo bar
+static uint32_t hud_text_buf;          // guest memory for ACT_SET_TEXT: a char * at +0, the characters at +16
+static void hud_set_text(uint32_t sp, const char *s) {
+    if (!sp) return;
+    if (!hud_text_buf) hud_text_buf = guest_static_alloc(64);
+    size_t n = strlen(s);
+    if (n > 40) n = 40;
+    W32(hud_text_buf, hud_text_buf + 16);
+    for (size_t i = 0; i <= n; i++) W8(hud_text_buf + 16 + (uint32_t)i, i < n ? (uint8_t)s[i] : 0);
+    unit_action(sp, ACT_SET_TEXT_, hud_text_buf, 0, 0);
+}
+static void set_hidden(uint32_t sp, int hidden) {
+    if (sp) W32(sp + 40, hidden ? R32(sp + 40) | UNIT_HIDDEN : R32(sp + 40) & ~UNIT_HIDDEN);
+}
+static int sprite_vid(uint32_t sp) { uint32_t v = sp ? R32(sp + 28) : 0; return v ? (int)R32(v + 4) : -1; }
+// returns 0 if the bar isn't the one the script makes (then the caller falls back to the drawn HUD)
+static int set_native_guest_hud(int s) {
+    uint32_t app = app_obj(), n = R32(app + 628), arr = R32(app + 636), h = flagman(s);
+    uint32_t weap[10] = {0}, ammo[10] = {0}, hp_text = 0, ammo_text = 0, armour_text = 0, armour_pict = 0;
+    uint32_t w710[16], w745[16]; int n710 = 0, n745 = 0;
+    for (uint32_t k = 0; arr && k < n && k < 200; k++) {
+        uint32_t sp = R32(arr + 4 * k);
+        int v = sprite_vid(sp);
+        float z = (float)F32(sp + 56);
+        if (v == 710 && n710 < 16) w710[n710++] = sp;
+        else if (v == 745 && n745 < 16) w745[n745++] = sp;
+        else if (v >= 724 && v <= 726) armour_pict = sp;
+        else if (v == 3 && z >= 500 && z < 1000) hp_text = sp;           // by the health panel (741)
+        else if (v == 4 && z >= 1000) armour_text = sp;                  // the armour's, created far above
+        else if (v == 4 && z >= 500) ammo_text = sp;                     // the selected weapon's ammo
+    }
+    if (n710 != 10 || n745 != 10 || !hp_text) return 0;
+    // the rows top to bottom are weapon keys 1..9, 0
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t *src = pass ? w745 : w710, *dst = pass ? ammo : weap;
+        for (int r = 0; r < 10; r++) {
+            int best = -1;
+            for (int j = 0; j < 10; j++)
+                if (src[j] && (best < 0 || F32(src[j] + 52) < F32(src[best] + 52))) best = j;
+            dst[(r + 1) % 10] = src[best];
+            src[best] = 0;
+        }
+    }
+    char buf[32];
+    if (!h || (int32_t)unit_action(h, ACT_GET_HP_, 0, 0, 0) <= 0) {
+        // dead, waiting to respawn: health 0 and no armour, as the script shows it, and no weapons (the column
+        // would otherwise show the host's)
+        hud_set_text(hp_text, "0");
+        set_hidden(armour_pict, 1); set_hidden(armour_text, 1); set_hidden(ammo_text, 1);
+        for (int i = 0; i < 10; i++) { set_hidden(weap[i], 1); set_hidden(ammo[i], 1); }
+        return 1;
+    }
+    // the selected weapon: the host's is pushed out; move that to the guest's
+    int host_sel = 0;
+    for (int i = 1; i < 10; i++) if (F32(weap[i] + 48) > F32(weap[host_sel] + 48)) host_sel = i;
+    uint32_t wt = weapon_type(h);
+    int sel = wt ? (int)R32(wt + 4) - 10 : host_sel;
+    if (sel < 0 || sel > 9) sel = host_sel;
+    if (sel != host_sel) {
+        WF32(weap[host_sel] + 48, F32(weap[host_sel] + 48) - SHIFT_WEAPON);
+        WF32(ammo[host_sel] + 48, F32(ammo[host_sel] + 48) - SHIFT_WEAPON);
+        WF32(weap[sel] + 48, F32(weap[sel] + 48) + SHIFT_WEAPON);
+        WF32(ammo[sel] + 48, F32(ammo[sel] + 48) + SHIFT_WEAPON);
+        if (ammo_text) WF32(ammo_text + 52, F32(ammo[sel] + 52) + 3);
+    }
+    for (int i = 0; i < 10; i++) {
+        int owned = unit_action(h, ACT_HAVE_ITEM, 260u + (uint32_t)i, 0, 0) != 0;
+        set_hidden(weap[i], !owned); set_hidden(ammo[i], !owned);
+        uint32_t wvid = vid_ptr(10 + (uint32_t)i);
+        int32_t maxa = wvid ? (int32_t)guest_call_this(MAX_AMMO_FN, wvid, 0) : 0;
+        int32_t have = (int32_t)unit_action(h, ACT_GET_AMMO, (uint32_t)i, 0, 0);
+        if (owned && maxa > 0) unit_action(ammo[i], ACT_CHANGE_DIR_, (uint32_t)(int32_t)((int64_t)have * 248 / maxa), 0, 0);
+    }
+    snprintf(buf, sizeof buf, "%d", (int32_t)unit_action(h, ACT_GET_HP_, 0, 0, 0));
+    hud_set_text(hp_text, buf);
+    snprintf(buf, sizeof buf, "%d", (int32_t)unit_action(h, ACT_GET_AMMO, (uint32_t)sel, 0, 0));
+    hud_set_text(ammo_text, buf);
+    // armour: the guest's own, or none. The script only makes the picture while the host wears armour, so a
+    // guest with armour under a host without any sees no armour picture.
+    uint32_t armour = 0;
+    for (uint32_t link = unit_action(h, ACT_GET_LINK, 0, 0, 0), d = 0; link && d < 16; link = unit_action(link, ACT_GET_LINK, 0, 0, 0), d++) {
+        int v = sprite_vid(link);
+        if (v >= 200 && v <= 202) { armour = link; break; }
+    }
+    if (armour && armour_pict) {
+        uint32_t pv = vid_ptr(724 + (uint32_t)(sprite_vid(armour) - 200));
+        if (pv) W32(armour_pict + 28, pv);
+        snprintf(buf, sizeof buf, "%d", (int32_t)unit_action(armour, ACT_GET_HP_, 0, 0, 0));
+        hud_set_text(armour_text, buf);
+    }
+    set_hidden(armour_pict, !armour); set_hidden(armour_text, !armour);
+    return 1;
+}
+
 // rendered text, cached by content (numbers change often, so the least recently used entry is reused)
 typedef struct { char key[160]; unsigned tex; int w, h; uint32_t used; } TextTex;
 static TextTex text_cache[48];
@@ -658,19 +782,17 @@ static const char *weapon_name(int slot) {
     return names[slot];
 }
 
-#define ACT_GET_HP_    87
-#define ACT_HAVE_ITEM  56
-#define ACT_GET_AMMO   92
-static void draw_guest_hud(int s) {
+static void draw_guest_hud(int s, int countdown_only) {
     uint32_t g = R32(GFX_PTR_HUD), h = flagman(s);
     float W = g ? (float)F32(g + 576) : 640, H = g ? (float)F32(g + 580) : 480;
     const uint8_t *col = player_rgb[s];
+    if (countdown_only && h && (int32_t)unit_action(h, ACT_GET_HP_, 0, 0, 0) > 0) return;   // the game's own bar shows the rest
     static const uint8_t white[3] = {235, 238, 242}, grey[3] = {120, 126, 134}, red[3] = {235, 70, 60};
     int thai = lang_is_thai();
     char buf[64];
 
-    // health, bottom left
-    float x0 = 8, y1 = H - 8, y0 = y1 - 40, x1 = x0 + 150;
+    // health, bottom left (with the game's own bar, only the respawn countdown, centred above the bar's panels)
+    float x0 = countdown_only ? floorf(W / 2 - 75) : 8, y1 = H - (countdown_only ? 60 : 8), y0 = y1 - 40, x1 = x0 + 150;
     draw_panel(x0, y0, x1, y1, col);
     int hp = h ? (int32_t)unit_action(h, ACT_GET_HP_, 0, 0, 0) : 0;
     int pct = h ? (int32_t)unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0) : 0;
@@ -713,10 +835,11 @@ static void draw_guest_hud(int s) {
 }
 
 static int in_view_pass;             // online: labels and HUD are drawn with this client's own view, not at Present
+static int guest_hud_native_now;     // this view pass uses the game's own status bar (only a respawn countdown is drawn)
 void coop_draw_overlay(void) {
     if (net_mode != NET_OFF && !in_view_pass) return;
     if (coop_player_count() < 2) return;
-    if (view_player > 0) draw_guest_hud(view_player);   // first, so the name labels stay on top
+    if (view_player > 0) draw_guest_hud(view_player, guest_hud_native_now);   // first, so the name labels stay on top
     for (int i = 0; i < COOP_MAX_PLAYERS; i++) {
         float x, y; int hp;
         if (!coop_label_pos(i, &x, &y, &hp)) continue;
@@ -773,7 +896,7 @@ void d3d_shift_view(float dx, float dy);
 void d3d_unshift_view(void);
 static void render_own_view(uint32_t gfx, uint32_t arg, int s) {
     uint32_t app = app_obj(), h = s > 0 ? flagman(s) : 0, g = R32(GFX_PTR_);
-    if (s <= 0 || !app || !g || !slots[s].active || (!h && !slots[s].camx && !slots[s].camy)) {
+    if (s <= 0 || !app || !g || !slots[s].active || (!h && !slots[s].has_cam)) {
         // the host, or a guest whose hero hasn't spawned yet: the engine's own view
         guest_call_this(RENDER_FN, gfx, 1, arg);
         in_view_pass = 1; coop_draw_overlay(); in_view_pass = 0;
@@ -803,13 +926,16 @@ static void render_own_view(uint32_t gfx, uint32_t arg, int s) {
     for (uint32_t k = 0; arr && k < n && k < 200; k++) shift_sprite_chain(R32(arr + 4 * k), dx, dy);
     shift_sprite_chain(R32(CURSOR_PTR), dx, dy);
     d3d_shift_view(dx, dy);
-    slots[s].camx = nx; slots[s].camy = ny;
-    hide_personal_hud();
+    slots[s].camx = nx; slots[s].camy = ny; slots[s].has_cam = 1;
+    // the guest's values on the game's own status bar (online, where this pass is undone), else the drawn HUD
+    guest_hud_native_now = net_mode != NET_OFF && !guest_hud_port && set_native_guest_hud(s);
+    if (guest_hud_native_now) { hud_nhidden = 0; hide_sprite(R32(CURSOR_PTR)); }
+    else hide_personal_hud();
     guest_call_this(RENDER_FN, gfx, 1, arg);
     restore_hud();
     view_player = s; in_view_pass = 1;
     coop_draw_overlay();
-    view_player = 0; in_view_pass = 0;
+    view_player = 0; in_view_pass = 0; guest_hud_native_now = 0;
     d3d_unshift_view();
     for (int i = 0; i < nsaved; i++) { W32(saved_sp[i].u + 48, saved_sp[i].x); W32(saved_sp[i].u + 52, saved_sp[i].y); }
     W32(app + 80, saved[0]); W32(app + 84, saved[1]); W32(app + 600, saved[2]); W32(app + 604, saved[3]); W32(app + 572, saved[4]);
@@ -856,7 +982,7 @@ void host_render_views(void) {
     for (int s = 1; s < COOP_MAX_PLAYERS; s++) {
         uint32_t h = flagman(s);
         // a dead guest (no hero until the respawn) keeps watching where they fell, with the countdown on the HUD
-        if (!slots[s].active || (!h && !slots[s].camx && !slots[s].camy)) { d3d_clear_view(s); continue; }
+        if (!slots[s].active || (!h && !slots[s].has_cam)) { d3d_clear_view(s); continue; }
         W32(app + 572, (uint32_t)s);
         if (h) {
             float hx = (float)F32(h + 48), hy = (float)(F32(h + 52) - F32(h + 56));
@@ -864,7 +990,7 @@ void host_render_views(void) {
         } else {
             guest_call_this(SET_CAMERA_FN, app, 3, fbits(slots[s].camx + scr_w * 0.5f), fbits(slots[s].camy + scr_h * 0.5f), 0x10000000u);
         }
-        slots[s].camx = (float)F32(app + 80); slots[s].camy = (float)F32(app + 84);
+        slots[s].camx = (float)F32(app + 80); slots[s].camy = (float)F32(app + 84); slots[s].has_cam = 1;
         hide_personal_hud();
         guest_call_this(RENDER_FN, gfx, 1, arg);
         restore_hud();
@@ -880,6 +1006,7 @@ void host_render_views(void) {
 
 void coop_init(void) {
     per_player_views = getenv("PORT_COOP_SPLIT") != NULL;
+    if (getenv("PORT_GUEST_HUD")) guest_hud_port = !strcmp(getenv("PORT_GUEST_HUD"), "port");   // else as the page set it
     if (getenv("PORT_NET_SKIP")) test_skip_every = atoi(getenv("PORT_NET_SKIP"));
     coop_balance_on = getenv("PORT_COOP_NO_BALANCE") == NULL;
     orig_control = host_override(CONTROL_FN, control_wrapper);
@@ -919,3 +1046,4 @@ void host_player_messages(void) {
 uint32_t d3d_backbuffer_size(void);
 
 COOP_EXPORT void coop_net_set_local_name(const char *name) { coop_set_local_name(name); }
+COOP_EXPORT void coop_set_guest_hud(int port_drawn) { guest_hud_port = port_drawn != 0; }   // 1 = the drawn guest HUD

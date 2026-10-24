@@ -167,10 +167,16 @@ game in their own browser at full quality; only the players' input travels betwe
     camera in a pass whose guest memory writes are undone afterwards (page-level copy-on-write).
   - Every 60th frame the host puts a checksum of the game state into the bundle; a guest that computes a
     different value reports a desync.
-- **Own camera and HUD.** Each client draws its own player's camera. In a guest's view the status bar's personal
-  parts (health, weapon column, ammo, armour) are hidden and the guest's own health, current weapon, ammo and
-  owned weapon keys are drawn instead, or a respawn countdown while they are dead. The top bar (score, lives,
-  items) is shared by the team. Weapon names come from the game's `strings.ini` in the chosen language.
+- **Own camera and HUD.** Each client draws its own player's camera. A guest sees the game's own status bar with
+  their own values: inside the guest's render pass, whose writes are undone afterwards, the port sets the bar's
+  sprites the way the level script's `DrawStateBar` (`Maps/common_statebar.lgc`) would for the guest's hero
+  (health and ammo text through the game's own text action, ammo bars, which weapons show, the selected weapon
+  pushed out, the armour picture and its hit points). While dead, health reads 0, the weapon column is hidden
+  and a small respawn countdown is drawn. The top bar (score, lives, items) is shared by the team. The script only
+  makes the armour picture while the host wears armour, so a guest whose host has none sees no armour icon.
+  The earlier design, the bar's personal parts hidden and the guest's health, weapon and ammo drawn by the port
+  (weapon names from `strings.ini` in the chosen language), is still there: add `&hud=port` to the guest's game
+  URL, or `PORT_GUEST_HUD=port` natively.
   The engine stores the "current weapon" in the hero type, which all four heroes share, so on its own only one
   player could switch weapons and ammo pickups could land in the wrong slot. The port points it at each hero's
   own weapon whenever the engine acts for that hero (its `Control` call and its `Action` method), then restores

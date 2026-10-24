@@ -369,6 +369,8 @@
     Module.ccall('net_configure', null, ['number', 'number'], [2, guest.slot]);
     if (guest.boot.profile) Module.ccall('profile_set', null, ['string', 'number'], [guest.boot.profile, 1]);   // the host's, read-only
     Module.ccall('coop_net_set_local_name', null, ['string'], [guest.boot.host]);
+    // a guest sees the game's own status bar with their values; ?hud=port brings back the port's drawn HUD
+    if (params.get('hud') === 'port') Module.ccall('coop_set_guest_hud', null, ['number'], [1]);
     Module.callMain(['--lang', guest.boot.lang, '--blood', guest.boot.blood === 'red' ? 'red' : 'green']
                     .concat(startArgs(guest.boot.start)));   // the host's choices
     showExit(guest.boot.lang);
