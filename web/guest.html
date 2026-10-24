@@ -8,7 +8,8 @@
   :root { --bg: #000; --fg: #d8dbe0; --muted: #808792; --accent: #6fbf3f; --panel: #15171b; --line: #262a30; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
-  video { display: block; background: #000; cursor: crosshair; outline: none; }
+  video { display: block; background: #000; cursor: crosshair; outline: none; position: absolute; left: 0; top: 0; }
+  #viewport { position: relative; overflow: hidden; background: #000; }
   #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
              background: rgba(5, 6, 8, .9); text-align: center; padding: 16px; }
   #overlay h1 { margin: 0; font-size: 22px; letter-spacing: .06em; text-transform: uppercase; }
@@ -22,7 +23,7 @@
 </style>
 </head>
 <body>
-<div id="stage"><video id="video" autoplay playsinline tabindex="0"></video></div>
+<div id="stage"><div id="viewport"><video id="video" autoplay playsinline tabindex="0"></video></div></div>
 <div id="overlay">
   <h1 id="title">Joining…</h1>
   <div id="status">Connecting to the lobby…</div>
@@ -41,12 +42,17 @@
   let pc = null, dc = null, hostConn = 0, slot = 0;
   if (!Net.signedIn()) location.href = '/';
 
+  // The host streams a grid of per-player views; this guest shows only its own cell.
+  let view = { grid: 1, cell: 0 };
+  const viewport = $('viewport');
   function fit() {
-    const w = video.videoWidth || 640, h = video.videoHeight || 480;
-    const s = Math.min(innerWidth / w, innerHeight / h);
-    video.style.width = Math.floor(w * s) + 'px'; video.style.height = Math.floor(h * s) + 'px';
+    const g = view.grid, w = (video.videoWidth || 640) / g, h = (video.videoHeight || 480) / g;
+    const s = Math.min(innerWidth / w, innerHeight / h), cw = Math.floor(w * s), ch = Math.floor(h * s);
+    viewport.style.width = cw + 'px'; viewport.style.height = ch + 'px';
+    video.style.width = cw * g + 'px'; video.style.height = ch * g + 'px';
+    video.style.left = -(view.cell % g) * cw + 'px'; video.style.top = -Math.floor(view.cell / g) * ch + 'px';
   }
-  addEventListener('resize', fit); video.addEventListener('loadedmetadata', fit);
+  addEventListener('resize', fit); video.addEventListener('loadedmetadata', fit); video.addEventListener('resize', fit);
   function status(t, title) { $('overlay').style.display = 'flex'; $('status').textContent = t; if (title) $('title').textContent = title; }
 
   // ---------------------------------------------------------------- input -> host
@@ -80,7 +86,7 @@
   addEventListener('keyup', e => keys.delete(e.code));
   addEventListener('blur', () => { keys.clear(); buttons = 0; });
   video.addEventListener('mousemove', e => {
-    const r = video.getBoundingClientRect();
+    const r = viewport.getBoundingClientRect();
     mx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); my = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
   });
   video.addEventListener('mousedown', e => { buttons |= e.button === 2 ? 2 : 1; e.preventDefault(); });
@@ -99,7 +105,14 @@
       video.play().then(() => { $('overlay').style.display = 'none'; video.focus(); })
                   .catch(() => { status('Your browser blocked autoplay.', 'Ready'); $('start').style.display = 'inline-block'; });
     };
-    pc.ondatachannel = e => { dc = e.channel; dc.onopen = () => { $('net').textContent = 'connected'; }; };
+    pc.ondatachannel = e => {
+      dc = e.channel;
+      dc.onopen = () => { $('net').textContent = 'connected'; };
+      dc.onmessage = ev => {
+        let m; try { m = JSON.parse(ev.data); } catch (err) { return; }
+        if (m.view) { view = { grid: m.view.grid | 0 || 1, cell: m.view.cell | 0 }; fit(); }
+      };
+    };
     pc.onconnectionstatechange = () => {
       $('net').textContent = pc.connectionState;
       if (pc.connectionState === 'failed') status('Could not connect to the host directly (strict NAT or firewall on one side).', 'Connection failed');

@@ -136,8 +136,13 @@ The original game is single-player. This port adds online co-op for the web buil
 - **In the engine** (`src/coop.c`). The engine already keeps four player objects, each with a hero ("flagman")
   and a `Control(input*)` method that it calls every frame. Guests get their own hero, spawned next to the host's,
   and their own input state fed into that call. Each hero gets a coloured label and a health bar. Guest heroes
-  respawn about 3 s after dying and are held inside the host's screen. Enemy health scales with the number of
-  players: ×1.75, ×2.5 and ×3.25 for 2, 3 and 4 players.
+  respawn about 3 s after dying. Enemy health scales with the number of players: ×1.75, ×2.5 and ×3.25 for 2, 3
+  and 4 players.
+- **Per-player cameras.** With guests present, the frame is rendered once per player. For each guest the camera
+  (and the HUD, which the engine moves with it) is centred on that guest's hero, and the engine's local-player
+  index is switched to them for that pass. The views are composed into a 2×2 grid: the host page shows only the
+  host's cell, and each guest crops theirs from the stream. Guest cursors are converted with their own camera.
+  This costs roughly one render per extra player: about 13 ms per frame in the browser with two players.
 - **Networking.** The host runs the game in the browser and streams its canvas and game audio to each guest with
   WebRTC. Guests send keyboard and mouse input back on a data channel. Guests can join at any time, including
   mid-level, and don't need to load the game data.
@@ -157,14 +162,29 @@ browser. **Play solo** opens the normal single-player game. The database is `ser
 Limits:
 - Connections are peer-to-peer using public STUN only, with no TURN relay. Players behind strict NAT or
   firewalls may fail to connect; LAN and most home connections work.
-- Guests see the host's camera. The host's tab must stay in the foreground, because background tabs stop
-  rendering frames.
-- The script logic still treats the host as the main player: game over, the shop and saves follow the host.
-- Not yet tested end to end: level transitions with guests connected, and long sessions. Inside the browser pane
-  used during development, host and guest could only be checked one tab at a time.
+- The host's tab must stay in the foreground, because background tabs stop rendering frames.
+- The script logic still treats the host as the main player. Game over, the shop and saves follow the host, and
+  the HUD in every view (health, weapons, money) shows the host's values. Each guest's own health is on their
+  label.
+- When the host dies, the game's own "nuke" death effect can also kill guests standing nearby. They respawn when
+  the host is reborn.
 
-Native testing without a network: `PORT_COOP_TEST=<frame>,<n>` adds `n` bot players after that frame, and
-`PORT_COOP_NETTEST=<frame>` drives one guest through the same input path the web host uses.
+Tested natively with bot guests:
+- level transitions (guests drop out with the old map and respawn in the next level, enemies rescaled);
+- host death and rebirth, guest death and respawn (including guests dying while the host is down);
+- game over with no lives left;
+- a 10-minute session with 3 bots: no crash, steady guest heap.
+
+In the browser, the lobby, hosting, joining mid-level, hero spawning and the per-player grid were checked. The
+browser pane used during development could only show one tab at a time, so a host and a guest never ran side by
+side there.
+
+Native test switches:
+- `PORT_COOP_TEST=<frame>,<n>` adds `n` bot players after that frame.
+- `PORT_COOP_SPLIT=1` shows the per-player grid in the native window.
+- `PORT_COOP_NETTEST=<frame>` drives one guest through the web host's input path.
+- `PORT_TEST_SCRIPT="frame:cmd:args;…"` scripts events (`tp:P:x,y`, `kill:P`, `join:S`, `leave:S`).
+- `PORT_TEST_WATCH=a,b` logs the input state for frames a–b.
 
 ## Debugging aids
 

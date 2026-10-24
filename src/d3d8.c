@@ -3,6 +3,9 @@
 #include "gl.h"
 #include "coop.h"
 #include <SDL.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -607,28 +610,38 @@ static void rt_size(uint32_t *w, uint32_t *h) {
     else { *w = D.bb_w; *h = D.bb_h; }
 }
 
-static void present_to_window(void) {
-    int ww, wh, dw, dh;
-    SDL_GetWindowSize(g_window, &ww, &wh);
-    SDL_GL_GetDrawableSize(g_window, &dw, &dh);
-    // letterbox, preserve aspect
-    float sx = (float)ww / D.bb_w, sy = (float)wh / D.bb_h, sc = sx < sy ? sx : sy;
-    vp_w = (int)(D.bb_w * sc); vp_h = (int)(D.bb_h * sc);
-    vp_x = (ww - vp_w) / 2; vp_y = (wh - vp_h) / 2;
-    float rx = (float)dw / ww, ry = (float)dh / wh;
+// Multi-view (per-player cameras in co-op): each player's view is rendered separately and captured into its
+// own texture at Present; the window then shows them as a grid (the host page crops its own cell, guests crop
+// theirs from the video stream). view_grid is the number of columns (1 = normal single view).
+static void save_bmp(const char *path, const uint8_t *rgba, int w, int h);
+static int list_has(const char *spec, unsigned v);
+static int view_grid = 1;
+static GLuint view_tex[4];
+static int view_have[4];
+
+static void clear_window(int dw, int dh) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, dw, dh);
     glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
     glColorMask(1, 1, 1, 1);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    glViewport((int)(vp_x * rx), (int)((wh - vp_y - vp_h) * ry), (int)(vp_w * rx), (int)(vp_h * ry));
+}
+
+// draw a back-buffer-sized texture letterboxed into the window rectangle (x, y, w, h) (window coordinates);
+// returns the picture's rectangle in *r (used for mouse mapping)
+static void draw_view(GLuint tex, int x, int y, int w, int h, int ww, int wh, int dw, int dh, int r[4]) {
+    float sx = (float)w / D.bb_w, sy = (float)h / D.bb_h, sc = sx < sy ? sx : sy;
+    int pw = (int)(D.bb_w * sc), ph = (int)(D.bb_h * sc), px = x + (w - pw) / 2, py = y + (h - ph) / 2;
+    if (r) { r[0] = px; r[1] = py; r[2] = pw; r[3] = ph; }
+    float rx = (float)dw / ww, ry = (float)dh / wh;
+    glViewport((int)(px * rx), (int)((wh - py - ph) * ry), (int)(pw * rx), (int)(ph * ry));
     glUseProgram(present_prog);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, gamma_tex);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, D.fbo_tex);
-    int filt = (vp_w % D.bb_w == 0 && vp_h % D.bb_h == 0) ? GL_NEAREST : GL_LINEAR;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    int filt = (pw % D.bb_w == 0 && ph % D.bb_h == 0) ? GL_NEAREST : GL_LINEAR;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
     glUniform1i(present_u_tex, 0);
@@ -642,6 +655,78 @@ static void present_to_window(void) {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, 0);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static void present_to_window(void) {
+    int ww, wh, dw, dh, r[4];
+    SDL_GetWindowSize(g_window, &ww, &wh);
+    SDL_GL_GetDrawableSize(g_window, &dw, &dh);
+    clear_window(dw, dh);
+    draw_view(D.fbo_tex, 0, 0, ww, wh, ww, wh, dw, dh, r);
+    vp_x = r[0]; vp_y = r[1]; vp_w = r[2]; vp_h = r[3];
+#ifndef __EMSCRIPTEN__
+    SDL_GL_SwapWindow(g_window);
+#endif
+}
+
+// Switch between a single view and a 2x2 grid of per-player views.
+void d3d_set_view_grid(int cols) {
+    if (cols != 1 && cols != 2) cols = 1;
+    if (cols == view_grid) return;
+    view_grid = cols;
+    memset(view_have, 0, sizeof view_have);
+    host_log("d3d: %s\n", cols > 1 ? "per-player views on (2x2 grid)" : "single view");
+#ifdef __EMSCRIPTEN__
+    // the canvas holds the whole grid at native resolution; the page shows only the host's cell
+    SDL_SetWindowSize(g_window, D.bb_w * cols, D.bb_h * cols);
+    EM_ASM({ Module.viewGrid = $0; if (Module.onViewGrid) Module.onViewGrid($0); }, cols);
+#endif
+}
+int d3d_view_grid(void) { return view_grid; }
+// Copy what was just rendered into view k (the engine presents a frame at the start of the next one, so
+// each player's render is snapshotted as soon as it finishes).
+void d3d_snapshot_view(int k) {
+    if (k < 0 || k >= 4) return;
+    if (!view_tex[k]) {
+        glGenTextures(1, &view_tex[k]);
+        glBindTexture(GL_TEXTURE_2D, view_tex[k]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, D.fbo);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, view_tex[k]);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, D.bb_w, D.bb_h, 0);
+    view_have[k] = 1;
+}
+void d3d_clear_view(int k) { if (k >= 0 && k < 4) view_have[k] = 0; }
+
+// show all captured views as a grid
+void d3d_compose_views(void) {
+    int ww, wh, dw, dh, r[4];
+    SDL_GetWindowSize(g_window, &ww, &wh);
+    SDL_GL_GetDrawableSize(g_window, &dw, &dh);
+    clear_window(dw, dh);
+    int cw = ww / view_grid, ch = wh / view_grid;
+    for (int k = 0; k < view_grid * view_grid; k++) {
+        if (!view_have[k]) continue;
+        draw_view(view_tex[k], (k % view_grid) * cw, (k / view_grid) * ch, cw, ch, ww, wh, dw, dh, r);
+        if (k == 0) { vp_x = r[0]; vp_y = r[1]; vp_w = r[2]; vp_h = r[3]; }   // the host's mouse maps to its own cell
+    }
+    {   // PORT_SHOT also saves the composed grid as grid_NNNNN.bmp
+        static const char *spec; static int init;
+        if (!init) { init = 1; spec = getenv("PORT_SHOT"); if (!spec) spec = getenv("ASPORT_SHOT"); }
+        if (spec && list_has(spec, D.frames)) {
+            uint8_t *rgba = malloc((size_t)dw * dh * 4), *flip = malloc((size_t)dw * dh * 4);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, dw, dh, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            for (int y = 0; y < dh; y++) memcpy(flip + (size_t)y * dw * 4, rgba + (size_t)(dh - 1 - y) * dw * 4, (size_t)dw * 4);
+            char path[64]; snprintf(path, sizeof path, "grid_%05u.bmp", D.frames);
+            save_bmp(path, flip, dw, dh);
+            free(rgba); free(flip);
+        }
+    }
 #ifndef __EMSCRIPTEN__
     SDL_GL_SwapWindow(g_window);
 #endif
@@ -1059,8 +1144,13 @@ void d3d_draw_overlay(unsigned tex, float x0, float y0, float x1, float y1, floa
 uint32_t d3d_backbuffer_size(void) { return (D.bb_w << 16) | D.bb_h; }
 
 static void dev_Present(void) {
-    coop_draw_overlay();
-    maybe_screenshot();
+    if (view_grid == 1) coop_draw_overlay();   // per-player views draw their labels when they are rendered
+    if (view_grid == 1) maybe_screenshot();
+    if (view_grid > 1) {          // per-player views: show the grid of views rendered last frame
+        d3d_compose_views();
+        D.frames++;
+        SRET(0, 5);
+    }
     present_to_window();
     D.frames++;
     SRET(0, 5);

@@ -32,12 +32,15 @@ typedef struct {
     uint32_t input;          // guest memory input state
     uint32_t dead_since;     // frame the hero died (0 = alive)
     uint32_t hero;           // last hero seen
+    float camx, camy;        // this player's camera (top-left, world) when per-player views are on
 } Slot;
 
 static Slot slots[COOP_MAX_PLAYERS];
 static char local_name[48] = "P1";
 static GFunc orig_control;
 static int test_mode, test_players;
+static int per_player_views;   // render one view per player (web default; PORT_COOP_SPLIT=1 natively)
+static int views_active(void) { return per_player_views && coop_player_count() > 1; }
 
 static uint32_t app_obj(void) { return R32(APP_PTR); }
 static uint32_t player_obj(int i) { uint32_t app = app_obj(); return app ? R32(app + 576 + 4 * i) : 0; }
@@ -79,13 +82,28 @@ static void spawn_hero(int slot) {
 static void manage_slot(int s) {
     Slot *sl = &slots[s];
     uint32_t h = flagman(s), h0 = flagman(0), app = app_obj();
-    if (!h0 || !app) return;
-    if (!h || h != sl->hero) { spawn_hero(s); return; }
-    uint32_t hp = unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0);
     uint32_t now = host_frame_count();
-    if ((int32_t)hp <= 0) {
-        if (!sl->dead_since) { sl->dead_since = now; host_log("coop: player %d died\n", s + 1); }
-        if (now - sl->dead_since > 180) spawn_hero(s);            // respawn next to the host after ~3 s
+    // The engine clears a player's flagman when its hero dies. A guest that had a hero waits ~3 s before
+    // respawning next to the host; a guest that never had one (just joined, or a new map) spawns at once.
+    if (!h || h != sl->hero) {
+        if (sl->hero && !sl->dead_since) { sl->dead_since = now ? now : 1; host_log("coop: player %d died\n", s + 1); }
+        if (!h0 || !app) return;
+        if (!sl->dead_since || now - sl->dead_since > 180) spawn_hero(s);
+        return;
+    }
+    if (!h0 || !app) return;
+    if (views_active()) {
+        // with their own camera a guest may roam freely; only a dying hero needs attention
+        if ((int32_t)unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0) <= 0) {
+            if (!sl->dead_since) { sl->dead_since = now ? now : 1; host_log("coop: player %d died\n", s + 1); }
+            if (now - sl->dead_since > 180) spawn_hero(s);
+        }
+        return;
+    }
+    if ((int32_t)unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0) <= 0) {
+        // a guest's dead hero stays linked to its player object; respawn it next to the host after ~3 s
+        if (!sl->dead_since) { sl->dead_since = now ? now : 1; host_log("coop: player %d died\n", s + 1); }
+        if (now - sl->dead_since > 180) spawn_hero(s);
         return;
     }
     // The camera follows the host, so guests are held inside the screen by an invisible wall at its edges.
@@ -108,6 +126,7 @@ static void fill_input(int s) {
     uint32_t app = app_obj();
     float camx = (float)F32(app + 80), camy = (float)F32(app + 84);
     CoopInput in = sl->in;
+    if (views_active() && (sl->camx || sl->camy)) { camx = sl->camx; camy = sl->camy; }
     if (test_mode) {
         // scripted test pattern: walk right/left and fire ahead of the hero
         uint32_t f = host_frame_count() + 37 * s, h = flagman(s);
@@ -125,8 +144,41 @@ static void fill_input(int s) {
     sl->in.chr = sl->in.key = 0;     // key presses are one-shot events
 }
 
+// Test harness: PORT_TEST_SCRIPT="frame:cmd[:args];..." run in the engine's own update, commands:
+//   tp:P:x,y   move player P's hero (0 = host) to world x,y      kill:P   deal lethal damage to player P's hero
+//   join:S     bot joins slot S (1..3)                          leave:S  slot S leaves
+#define ACT_DAMAGE 85
+static void run_test_script(void) {
+    static char *spec; static int init;
+    if (!init) { init = 1; const char *e = getenv("PORT_TEST_SCRIPT"); if (e) spec = strdup(e); }
+    if (!spec) return;
+    static uint32_t last = 0xffffffffu;
+    uint32_t fr = host_frame_count();
+    if (fr == last) return;
+    last = fr;
+    if (getenv("PORT_TEST_WATCH")) {
+        unsigned a = 0, b = 0;
+        sscanf(getenv("PORT_TEST_WATCH"), "%u,%u", &a, &b);
+        uint32_t app = app_obj();
+        if (fr >= a && fr <= b) host_log("watch @%u: key %08x vk %08x flags %08x flagman0 %08x\n", fr, R32(app + 616), R32(app + 620), R32(app + 592), flagman(0));
+    }
+    char *copy = strdup(spec);
+    for (char *tok = strtok(copy, ";"); tok; tok = strtok(NULL, ";")) {
+        unsigned f; char cmd[16] = ""; int p = 0, x = 0, y = 0;
+        if (sscanf(tok, "%u:%15[^:]:%d:%d,%d", &f, cmd, &p, &x, &y) < 2 || f != fr) continue;
+        uint32_t h = (p >= 0 && p < COOP_MAX_PLAYERS) ? flagman(p) : 0;
+        if (!strcmp(cmd, "tp") && h) unit_action(h, ACT_CHANGE_COOR, (uint32_t)x, (uint32_t)y, (uint32_t)(int)F32(h + 56));
+        else if (!strcmp(cmd, "kill") && h) unit_action(h, ACT_DAMAGE, 999999u, 0u, 0u);
+        else if (!strcmp(cmd, "join")) coop_set_slot(p, 1, p == 1 ? "BOT 2" : p == 2 ? "BOT 3" : "BOT 4");
+        else if (!strcmp(cmd, "leave")) coop_set_slot(p, 0, NULL);
+        host_log("test @%u: %s %d (hero %08x)\n", fr, cmd, p, h);
+    }
+    free(copy);
+}
+
 static void control_wrapper(void) {
     uint32_t self = R.ecx;
+    if (self == player_obj(0)) { run_test_script(); R.ecx = self; }
     if (self == player_obj(0) && getenv("PORT_COOP_NETTEST") && host_frame_count() > (uint32_t)atoi(getenv("PORT_COOP_NETTEST"))) {
         // exercise the network input path natively: join slot 1 and hold "right + fire"
         void coop_net_input(int, int, int, int, int, int);
@@ -271,7 +323,57 @@ void coop_draw_overlay(void) {
     }
 }
 
+// ---------------------------------------------------------------- per-player cameras
+// recompiler hook at 0x4056d6 in the frame driver: "call 0x430870" (render the frame, ecx = graphics object,
+// one stack argument). With guests present and per-player views on, the frame is rendered once per player:
+// for each guest the camera (and the screen-attached HUD sprites, which SetPosition moves with it) is centred on
+// that guest's hero and the engine's local-player index switched to them; each Present is captured into that
+// player's view and the views are composed into a grid. The host's camera is restored exactly afterwards.
+#define RENDER_FN     0x00430870u
+#define SET_CAMERA_FN 0x0040BC20u   // app->SetPosition(centre x, centre y, flags); 0x10000000 = no map clamp
+#define GFX_PTR_      0x004B2C64u
+void d3d_set_view_grid(int cols);
+void d3d_snapshot_view(int k);
+void d3d_clear_view(int k);
+void d3d_compose_views(void);
+void host_render_views(void) {
+    uint32_t gfx = R.ecx, arg = R32(R.esp), app = app_obj();
+    int multi = views_active() && app;
+    d3d_set_view_grid(multi ? 2 : 1);
+    if (!multi) {
+        guest_call_this(RENDER_FN, gfx, 1, arg);
+        R.esp += 4;
+        return;
+    }
+    guest_call_this(RENDER_FN, gfx, 1, arg);
+    coop_draw_overlay();
+    d3d_snapshot_view(0);
+    uint32_t g = R32(GFX_PTR_);
+    float scr_w = (float)F32(g + 576), scr_h = (float)F32(g + 580);
+    float camx = (float)F32(app + 80), camy = (float)F32(app + 84);
+    uint32_t local = R32(app + 572);
+    for (int s = 1; s < COOP_MAX_PLAYERS; s++) {
+        uint32_t h = flagman(s);
+        if (!slots[s].active || !h) { d3d_clear_view(s); continue; }
+        float hx = (float)F32(h + 48), hy = (float)(F32(h + 52) - F32(h + 56));
+        W32(app + 572, (uint32_t)s);
+        guest_call_this(SET_CAMERA_FN, app, 3, fbits(hx), fbits(hy), 0u);
+        slots[s].camx = (float)F32(app + 80); slots[s].camy = (float)F32(app + 84);
+        guest_call_this(RENDER_FN, gfx, 1, arg);
+        coop_draw_overlay();
+        d3d_snapshot_view(s);
+    }
+    guest_call_this(SET_CAMERA_FN, app, 3, fbits(camx + scr_w * 0.5f), fbits(camy + scr_h * 0.5f), 0x10000000u);
+    W32(app + 572, local);
+    R.esp += 4;                   // the render call is __thiscall with one stack argument
+}
+
 void coop_init(void) {
+#ifdef __EMSCRIPTEN__
+    per_player_views = 1;
+#else
+    per_player_views = getenv("PORT_COOP_SPLIT") != NULL;
+#endif
     coop_balance_on = getenv("PORT_COOP_NO_BALANCE") == NULL;
     orig_control = host_override(CONTROL_FN, control_wrapper);
     for (int s = 0; s < COOP_MAX_PLAYERS; s++) slots[s].input = guest_static_alloc(64);

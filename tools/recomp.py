@@ -46,7 +46,8 @@ HLE_BY_NAME = {
 # HOOKS: guest instruction address -> (host function, resume address)
 HOOKS = {0x405003: ('host_tact_loop', 0x405012),
          0x448f4d: ('host_text_glyph', 0x448f50),   # Thai text (src/thai.c)
-         0x43eae8: ('host_player_messages', 0x43eaed)}   # co-op: per-player message queue (src/coop.c)
+         0x43eae8: ('host_player_messages', 0x43eaed),  # co-op: per-player message queue (src/coop.c)
+         0x4056d6: ('host_render_views', 0x4056db)}     # co-op: one render per player camera (src/coop.c)
 HLE = {}
 for f in D['funcs']:
     if f['name'] in HLE_BY_NAME:

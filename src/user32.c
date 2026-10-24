@@ -88,7 +88,7 @@ static void scripted_input(void) {
             SDL_PushEvent(&ev);
             ev.type = SDL_MOUSEBUTTONUP; ev.button.state = SDL_RELEASED;
             SDL_PushEvent(&ev);
-        } else if (!strcmp(act, "key")) { uint32_t vk = (uint32_t)strtol(arg, NULL, 0); post(0x100, vk, 1); if (vk == 13 || vk == 27 || vk == 8) post(0x102, vk, 1); post(0x101, vk, 0xC0000001u); }
+        } else if (!strcmp(act, "key")) { uint32_t vk = (uint32_t)strtol(arg, NULL, 0); post(0x100, vk, 1); if (vk == 13 || vk == 27 || vk == 8 || vk == 32) post(0x102, vk, 1); post(0x101, vk, 0xC0000001u); }
         else if (!strcmp(act, "down")) post(0x100, (uint32_t)strtol(arg, NULL, 0), 1);
         else if (!strcmp(act, "up")) post(0x101, (uint32_t)strtol(arg, NULL, 0), 0xC0000001u);
         else if (!strcmp(act, "char")) post(0x102, (uint32_t)(unsigned char)arg[0], 1);

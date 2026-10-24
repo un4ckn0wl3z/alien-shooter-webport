@@ -22,7 +22,7 @@
     X(glScissor) X(glEnable) X(glDisable) X(glBlendFunc) X(glBlendFuncSeparate) X(glBlendEquation) \
     X(glDepthFunc) X(glDepthMask) X(glClearColor) X(glClear) X(glColorMask) X(glReadPixels) \
     X(glPixelStorei) X(glGetError) X(glGetString) X(glFinish) X(glDeleteShader) X(glDeleteProgram) \
-    X(glGenerateMipmap) X(glGetIntegerv)
+    X(glGenerateMipmap) X(glGetIntegerv) X(glCopyTexImage2D)
 
 #define GL_TYPEDEF(n) typedef __typeof__(n) n##_fn;
 GL_FUNCS(GL_TYPEDEF)
@@ -101,5 +101,6 @@ int gl_load_all(void);
 #define glDeleteProgram p_glDeleteProgram
 #define glGenerateMipmap p_glGenerateMipmap
 #define glGetIntegerv p_glGetIntegerv
+#define glCopyTexImage2D p_glCopyTexImage2D
 #define glClearDepthf p_glClearDepthf
 #endif

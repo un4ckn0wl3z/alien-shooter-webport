@@ -10,6 +10,7 @@
                font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
   canvas { display: block; background: #000; outline: none; image-rendering: auto; }
+  #viewport { overflow: hidden; position: relative; }
   #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
              justify-content: center; gap: 18px; background: rgba(5, 6, 8, .92); cursor: pointer; }
   #overlay h1 { margin: 0; font-size: 28px; letter-spacing: .08em; text-transform: uppercase; }
@@ -32,7 +33,7 @@
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas></div>
+<div id="stage"><div id="viewport"><canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas></div></div>
 <div id="overlay">
   <h1>Alien Shooter</h1>
   <div id="bar"><div></div></div>
@@ -60,11 +61,17 @@
     b.addEventListener('click', function (e) { e.stopPropagation(); start(b.dataset.lang); });
   });
 
+  // With per-player views (co-op host) the canvas holds a grid of views; the host sees only its own cell (top
+  // left), so the canvas is drawn at grid size inside a viewport that crops to one cell.
   function fit() {
-    var w = canvas.width || 640, h = canvas.height || 480;
+    var grid = Module.viewGrid || 1;
+    var w = (canvas.width || 640) / grid, h = (canvas.height || 480) / grid;
     var s = Math.min(window.innerWidth / w, window.innerHeight / h);
-    canvas.style.width = Math.floor(w * s) + 'px';
-    canvas.style.height = Math.floor(h * s) + 'px';
+    var vp = document.getElementById('viewport');
+    vp.style.width = Math.floor(w * s) + 'px';
+    vp.style.height = Math.floor(h * s) + 'px';
+    canvas.style.width = Math.floor(w * s * grid) + 'px';
+    canvas.style.height = Math.floor(h * s * grid) + 'px';
   }
   window.addEventListener('resize', fit);
   new MutationObserver(fit).observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
@@ -79,6 +86,7 @@
       if (m) barEl.style.width = (100 * m[1] / m[3]).toFixed(1) + '%';
       statusEl.textContent = t.replace(/\(.*\)/, '').trim() || statusEl.textContent;
     },
+    onViewGrid: function () { fit(); if (window.coopPeers) Object.keys(coopPeers).forEach(function (k) { coopPeers[k].sendView && coopPeers[k].sendView(); }); },
     onRuntimeInitialized: function () {
       barEl.style.width = '100%';
       statusEl.textContent = 'เลือกภาษา / Choose a language';
@@ -116,7 +124,7 @@
   function startHosting() {
     if (!window.Net || !Net.signedIn()) return;
     var panel = document.getElementById('coop');
-    var peers = {};   // conn id -> { pc, dc, slot, name, state }
+    var peers = window.coopPeers = {};   // conn id -> { pc, dc, slot, name, state }
     var stream = null, audioAdded = false;
     var netInput = Module.cwrap('coop_net_input', null, ['number', 'number', 'number', 'number', 'number', 'number']);
     Module.ccall('coop_net_set_local_name', null, ['string'], [Net.username]);
@@ -161,6 +169,8 @@
          render();
          mediaStream().getTracks().forEach(function (t) { pc.addTrack(t, stream); });
          var dc = p.dc = pc.createDataChannel('input', { ordered: false, maxRetransmits: 0 });
+         dc.onopen = function () { dc.send(JSON.stringify({ view: { grid: Module.viewGrid || 1, cell: p.slot } })); };
+         p.sendView = function () { if (dc.readyState === 'open') dc.send(JSON.stringify({ view: { grid: Module.viewGrid || 1, cell: p.slot } })); };
          dc.onmessage = function (e) {
            var d; try { d = JSON.parse(e.data); } catch (err) { return; }
            netInput(p.slot, d.f | 0, d.x | 0, d.y | 0, d.c | 0, d.k | 0);
