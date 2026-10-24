@@ -1,5 +1,6 @@
 // Direct3D 8 emulation on OpenGL ES 2 / WebGL.
 #include "host.h"
+#include "netplay.h"
 #include "gl.h"
 #include "coop.h"
 #include <SDL.h>
@@ -570,7 +571,7 @@ static Surf *new_surf(int kind, uint32_t fmt, uint32_t w, uint32_t h, int alloc)
         uint32_t n = s->pitch * fmt_rows(fmt, h);
         s->gbuf = heap_alloc(n ? n : 16);
         if (!s->gbuf) host_fatal("out of guest memory for surface %ux%u", w, h);
-        memset(G + s->gbuf, 0, n);
+        (COW(s->gbuf, (uint32_t)(n)), memset(G + s->gbuf, 0, n));
     }
     make_obj(s, vt_surf);
     return s;
@@ -859,8 +860,11 @@ static void setup_attribs(uint32_t fvf, uint32_t stride, int *rhw, int *has_diff
     if (!*rhw && D.rs[137] && !warned_lighting) { warned_lighting = 1; host_log("d3d: note: lighting enabled with untransformed vertices (fvf %x)\n", fvf); }
 }
 
+// Online play: a guest also runs the host's view through the engine (whose drawing feeds back into the game,
+// e.g. its software depth buffer) but doesn't show it: drawing to the screen is switched off for that pass.
+int d3d_draw_off;
 static void draw(uint32_t type, uint32_t nverts, const void *vdata, uint32_t stride, const uint16_t *idx, uint32_t nidx) {
-    if (!nverts) return;
+    if (!nverts || d3d_draw_off) return;
     glBindBuffer(GL_ARRAY_BUFFER, D.stream_buf);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nverts * stride, vdata, GL_STREAM_DRAW);
     int rhw, hd, hs;
@@ -926,7 +930,7 @@ static void d3d_Release(void) { SRET(0, 1); }
 static void d3d_GetAdapterCount(void) { SRET(1, 1); }
 static void d3d_GetAdapterIdentifier(void) {
     uint32_t p = ARG(3);
-    memset(G + p, 0, 1068);
+    (COW(p, (uint32_t)(1068)), memset(G + p, 0, 1068));
     strcpy(GSTR(p), "d3d8.dll"); strcpy(GSTR(p + 512), "SDL/GL D3D8 emulation");
     W32(p + 1024 + 8, 0x10de); W32(p + 1024 + 12, 0x0110);
     SRET(0, 4);
@@ -961,7 +965,7 @@ static void d3d_CheckDeviceFormat(void) {
 static void d3d_CheckDeviceMultiSampleType(void) { SRET(ARG(5) == 0 ? 0 : 0x8876086au, 6); }
 static void d3d_CheckDepthStencilMatch(void) { SRET(0, 6); }
 static void fill_caps(uint32_t p) {
-    memset(G + p, 0, 212);
+    (COW(p, (uint32_t)(212)), memset(G + p, 0, 212));
     W32(p + 0, 1);                 // HAL
     W32(p + 8, 0x20000);           // Caps: READ_SCANLINE
     W32(p + 12, 0x20000);          // Caps2: FULLSCREENGAMMA
@@ -1069,6 +1073,12 @@ static void dev_GetDisplayMode(void) {
 static void dev_Reset(void) { host_log("d3d: Reset\n"); apply_pp(ARG(1)); SRET(0, 2); }
 
 uint32_t host_frame_count(void) { return D.frames; }
+
+// Online play draws a guest's camera by shifting the view here instead of through the engine (whose camera
+// move relinks sprites in its spatial grid and would change the game); the view is put back afterwards.
+static Mat shifted_from;
+void d3d_shift_view(float dx, float dy) { shifted_from = D.view; D.view.m[12] -= dx; D.view.m[13] -= dy; }
+void d3d_unshift_view(void) { D.view = shifted_from; }
 static void save_bmp(const char *path, const uint8_t *rgba, int w, int h) {
     FILE *f = fopen(path, "wb");
     if (!f) return;
@@ -1151,7 +1161,7 @@ static void dev_Present(void) {
         D.frames++;
         SRET(0, 5);
     }
-    present_to_window();
+    if (!net_skip_render) present_to_window();   // an online guest catching up doesn't draw
     D.frames++;
     SRET(0, 5);
 }
@@ -1208,7 +1218,7 @@ static void dev_CreateVertexBuffer(void) {
     Buf *b = calloc(1, sizeof *b);
     b->type = T_VB; b->ref = 1; b->len = len; b->usage = usage; b->fmt = fvf; b->pool = pool;
     b->gbuf = heap_alloc(len ? len : 16);
-    memset(G + b->gbuf, 0, len);
+    (COW(b->gbuf, (uint32_t)(len)), memset(G + b->gbuf, 0, len));
     W32(out, make_obj(b, vt_vb));
     SRET(0, 6);
 }
@@ -1217,7 +1227,7 @@ static void dev_CreateIndexBuffer(void) {
     Buf *b = calloc(1, sizeof *b);
     b->type = T_IB; b->ref = 1; b->len = len; b->usage = usage; b->fmt = fmt; b->pool = pool;
     b->gbuf = heap_alloc(len ? len : 16);
-    memset(G + b->gbuf, 0, len);
+    (COW(b->gbuf, (uint32_t)(len)), memset(G + b->gbuf, 0, len));
     W32(out, make_obj(b, vt_ib));
     SRET(0, 6);
 }
@@ -1244,12 +1254,14 @@ static void dev_CreateImageSurface(void) {
 // read back buffer (or a rendered texture) into the surface's guest buffer
 static void surf_readback(Surf *s) {
     uint32_t n = s->pitch * fmt_rows(s->fmt, s->h);
-    if (!s->gbuf) { s->gbuf = heap_alloc(n); memset(G + s->gbuf, 0, n); }
+    if (!s->gbuf) { s->gbuf = heap_alloc(n); (COW(s->gbuf, (uint32_t)(n)), memset(G + s->gbuf, 0, n)); }
+    if (d3d_draw_off) return;
     uint8_t *rgba = malloc((size_t)s->w * s->h * 4);
     if (s->kind == 2) glBindFramebuffer(GL_FRAMEBUFFER, D.fbo);
     else if (s->tex && s->tex->fbo) glBindFramebuffer(GL_FRAMEBUFFER, s->tex->fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, s->w, s->h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    COW(s->gbuf, n);
     from_rgba(s->fmt, rgba, s->w, s->h, G + s->gbuf, s->pitch);
     free(rgba);
 }
@@ -1284,14 +1296,14 @@ static void dev_CopyRects(void) {
         if (is_dxt(src->fmt)) {
             uint32_t bs = src->fmt == FMT_DXT1 ? 8 : 16;
             for (int32_t y = t / 4; y < (b + 3) / 4; y++)
-                memcpy(G + dst->gbuf + (dy / 4 + y - t / 4) * dst->pitch + (dx / 4) * bs, G + src->gbuf + y * src->pitch + (l / 4) * bs, ((r - l + 3) / 4) * bs);
+                (COW(dst->gbuf + (dy / 4 + y - t / 4) * dst->pitch + (dx / 4) * bs, (uint32_t)(((r - l + 3) / 4) * bs)), memcpy(G + dst->gbuf + (dy / 4 + y - t / 4) * dst->pitch + (dx / 4) * bs, G + src->gbuf + y * src->pitch + (l / 4) * bs, ((r - l + 3) / 4) * bs));
         } else {
             uint32_t bpp = fmt_bpp(src->fmt);
             for (int32_t y = t; y < b; y++) {
                 if (dy + (y - t) >= (int32_t)dst->h) break;
                 uint32_t w = r - l;
                 if (dx + w > dst->w) w = dst->w - dx;
-                memcpy(G + dst->gbuf + (dy + y - t) * dst->pitch + dx * bpp, G + src->gbuf + y * src->pitch + l * bpp, w * bpp);
+                (COW(dst->gbuf + (dy + y - t) * dst->pitch + dx * bpp, (uint32_t)(w * bpp)), memcpy(G + dst->gbuf + (dy + y - t) * dst->pitch + dx * bpp, G + src->gbuf + y * src->pitch + l * bpp, w * bpp));
             }
         }
     }
@@ -1303,7 +1315,7 @@ static void dev_UpdateTexture(void) {
     if (s && d) {
         for (uint32_t i = 0; i < s->levels && i < d->levels; i++)
             if (s->lv[i]->gbuf && d->lv[i]->gbuf && s->lv[i]->pitch == d->lv[i]->pitch)
-                memcpy(G + d->lv[i]->gbuf, G + s->lv[i]->gbuf, s->lv[i]->pitch * fmt_rows(s->fmt, s->lv[i]->h));
+                (COW(d->lv[i]->gbuf, (uint32_t)(s->lv[i]->pitch * fmt_rows(s->fmt, s->lv[i]->h))), memcpy(G + d->lv[i]->gbuf, G + s->lv[i]->gbuf, s->lv[i]->pitch * fmt_rows(s->fmt, s->lv[i]->h)));
         d->dirty = 1;
     }
     SRET(0, 3);
@@ -1324,6 +1336,7 @@ static void dev_GetDepthStencilSurface(void) {
 static void dev_BeginScene(void) { D.in_scene = 1; SRET(0, 1); }
 static void dev_EndScene(void) { D.in_scene = 0; SRET(0, 1); }
 static void dev_Clear(void) {
+    if (d3d_draw_off) SRET(0, 7);
     uint32_t count = ARG(1), rects = ARG(2), flags = ARG(3), color = ARG(4);
     float z = (float)F32(R.esp + 4 + 20);
     bind_rt();
@@ -1372,7 +1385,7 @@ static void dev_SetTransform(void) {
 }
 static void dev_GetTransform(void) {
     Mat *m = xform(ARG(1));
-    if (m) memcpy(G + ARG(2), m->m, 64); else { Mat i = ident_mat(); memcpy(G + ARG(2), i.m, 64); }
+    if (m) (COW(ARG(2), (uint32_t)(64)), memcpy(G + ARG(2), m->m, 64)); else { Mat i = ident_mat(); (COW(ARG(2), (uint32_t)(64)), memcpy(G + ARG(2), i.m, 64)); }
     SRET(0, 3);
 }
 static void dev_MultiplyTransform(void) {
@@ -1401,7 +1414,7 @@ static void dev_SetMaterial(void) {
     if (recording) { memcpy(recording->material, G + ARG(1), 68); recording->mat_set = 1; SRET(0, 2); }
     memcpy(D.material, G + ARG(1), 68); SRET(0, 2);
 }
-static void dev_GetMaterial(void) { memcpy(G + ARG(1), D.material, 68); SRET(0, 2); }
+static void dev_GetMaterial(void) { (COW(ARG(1), (uint32_t)(68)), memcpy(G + ARG(1), D.material, 68)); SRET(0, 2); }
 static void dev_ok3(void) { SRET(0, 3); }
 static void dev_ok2(void) { SRET(0, 2); }
 static int rs_logged[256];
@@ -1664,7 +1677,7 @@ static void tex_GetSurfaceLevel(void) {
 }
 static void lock_surface(Surf *s, uint32_t plr, uint32_t prect) {
     if (s->kind == 2 || (s->tex && s->tex->rendered && s->level == 0)) surf_readback(s);
-    if (!s->gbuf) { uint32_t n = s->pitch * fmt_rows(s->fmt, s->h); s->gbuf = heap_alloc(n); memset(G + s->gbuf, 0, n); }
+    if (!s->gbuf) { uint32_t n = s->pitch * fmt_rows(s->fmt, s->h); s->gbuf = heap_alloc(n); (COW(s->gbuf, (uint32_t)(n)), memset(G + s->gbuf, 0, n)); }
     uint32_t off = 0;
     if (prect) {
         uint32_t l = R32(prect), t = R32(prect + 4);
@@ -1722,7 +1735,7 @@ static void surf_LockRect(void) {
 static void surf_UnlockRect(void) {
     Surf *s = get_obj(ARG(0), T_SURF);
     if (s) {
-        if (s->kind == 2 && s->gbuf) {
+        if (s->kind == 2 && s->gbuf && !d3d_draw_off) {
             uint8_t *rgba = malloc((size_t)s->w * s->h * 4);
             to_rgba(s->fmt, G + s->gbuf, s->pitch, s->w, s->h, rgba);
             Surf *save = D.cur_rt; D.cur_rt = D.bb;

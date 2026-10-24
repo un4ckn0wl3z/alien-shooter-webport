@@ -47,7 +47,11 @@ HLE_BY_NAME = {
 HOOKS = {0x405003: ('host_tact_loop', 0x405012),
          0x448f4d: ('host_text_glyph', 0x448f50),   # Thai text (src/thai.c)
          0x43eae8: ('host_player_messages', 0x43eaed),  # co-op: per-player message queue (src/coop.c)
-         0x4056d6: ('host_render_views', 0x4056db)}     # co-op: one render per player camera (src/coop.c)
+         0x4056d6: ('host_render_views', 0x4056db),     # co-op: one render per player camera (src/coop.c)
+         0x405199: ('host_frame_input', 0x40519e)}      # online play: per-frame input exchange (src/netplay.c)
+# WRAPS: guest function -> host function that direct calls go to instead; the original is still emitted (and
+# reachable from the host function as f_<address>), so the host function can call it.
+WRAPS = {0x444a80: 'host_find_target'}   # online co-op: aliens pick a target among all players (src/coop.c)
 HLE = {}
 for f in D['funcs']:
     if f['name'] in HLE_BY_NAME:
@@ -1019,6 +1023,8 @@ def gen_function(entry, problems):
             if t is not None:
                 if t in HLE:
                     out.append(pre + SPILL + ' %s(); ' % HLE[t] + RELOAD)
+                elif t in WRAPS:
+                    out.append(pre + SPILL + ' %s(); ' % WRAPS[t] + RELOAD)
                 elif t in ENTRY_SET:
                     out.append(pre + SPILL + ' %s(); ' % fname(t) + RELOAD)
                 else:
@@ -1086,6 +1092,8 @@ def gen_function(entry, problems):
 def tail_call(t):
     if t in HLE:
         return 'SPILL(); %s(); return;' % HLE[t]
+    if t in WRAPS:
+        return 'SPILL(); %s(); return;' % WRAPS[t]
     if t in ENTRY_SET:
         return 'SPILL(); %s(); return;' % fname(t)
     return 'SPILL(); call_ind(0x%xu); return;' % t

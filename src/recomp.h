@@ -36,18 +36,24 @@ void guest_memfault(uint32_t a, int n);
 #define CHK(a, n) ((void)0)
 #endif
 
+// Online play draws a guest's own view in a pass whose guest memory writes are undone afterwards: while
+// g_cow is set, the first write to each 4 KB page saves the page (netplay.c), and the pages are copied back.
+extern int g_cow;
+void cow_range(uint32_t a, uint32_t n);
+#define COW(a, n) (g_cow ? cow_range((a), (n)) : (void)0)
+
 static inline uint32_t R8(uint32_t a) { CHK(a, 1); return G[a]; }
 static inline uint32_t R16(uint32_t a) { CHK(a, 2); uint16_t v; memcpy(&v, G + a, 2); return v; }
 static inline uint32_t R32(uint32_t a) { CHK(a, 4); uint32_t v; memcpy(&v, G + a, 4); return v; }
 static inline uint64_t R64(uint32_t a) { CHK(a, 8); uint64_t v; memcpy(&v, G + a, 8); return v; }
-static inline void W8(uint32_t a, uint32_t v) { CHK(a, 1); G[a] = (uint8_t)v; }
-static inline void W16(uint32_t a, uint32_t v) { CHK(a, 2); uint16_t x = (uint16_t)v; memcpy(G + a, &x, 2); }
-static inline void W32(uint32_t a, uint32_t v) { CHK(a, 4); memcpy(G + a, &v, 4); }
-static inline void W64(uint32_t a, uint64_t v) { CHK(a, 8); memcpy(G + a, &v, 8); }
+static inline void W8(uint32_t a, uint32_t v) { CHK(a, 1); COW(a, 1); G[a] = (uint8_t)v; }
+static inline void W16(uint32_t a, uint32_t v) { CHK(a, 2); COW(a, 2); uint16_t x = (uint16_t)v; memcpy(G + a, &x, 2); }
+static inline void W32(uint32_t a, uint32_t v) { CHK(a, 4); COW(a, 4); memcpy(G + a, &v, 4); }
+static inline void W64(uint32_t a, uint64_t v) { CHK(a, 8); COW(a, 8); memcpy(G + a, &v, 8); }
 static inline double F32(uint32_t a) { CHK(a, 4); float f; memcpy(&f, G + a, 4); return f; }
 static inline double F64(uint32_t a) { CHK(a, 8); double d; memcpy(&d, G + a, 8); return d; }
-static inline void WF32(uint32_t a, double v) { CHK(a, 4); float f = (float)v; memcpy(G + a, &f, 4); }
-static inline void WF64(uint32_t a, double v) { CHK(a, 8); memcpy(G + a, &v, 8); }
+static inline void WF32(uint32_t a, double v) { CHK(a, 4); COW(a, 4); float f = (float)v; memcpy(G + a, &f, 4); }
+static inline void WF64(uint32_t a, double v) { CHK(a, 8); COW(a, 8); memcpy(G + a, &v, 8); }
 double F80(uint32_t a);
 void WF80(uint32_t a, double v);
 
@@ -98,5 +104,7 @@ void host_tact_loop(void);
 void host_text_glyph(void);
 void host_player_messages(void);
 void host_render_views(void);
+void host_frame_input(void);
+void host_find_target(void);
 
 #include "rec_funcs.h"

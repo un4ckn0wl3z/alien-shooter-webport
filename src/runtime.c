@@ -66,15 +66,15 @@ void guest_movs(uint32_t dst, uint32_t src, uint32_t count, uint32_t el) {
     if (!n) return;
     if (dst > src && dst - src < n) {
         // forward overlapping copy: element-wise semantics
-        for (uint32_t i = 0; i < n; i += el) memcpy(G + dst + i, G + src + i, el);
+        for (uint32_t i = 0; i < n; i += el) (COW(dst + i, (uint32_t)(el)), memcpy(G + dst + i, G + src + i, el));
     } else {
-        memmove(G + dst, G + src, n);
+        (COW(dst, (uint32_t)(n)), memmove(G + dst, G + src, n));
     }
 }
-void guest_stos8(uint32_t dst, uint32_t v, uint32_t count) { memset(G + dst, (int)(v & 0xff), count); }
+void guest_stos8(uint32_t dst, uint32_t v, uint32_t count) { (COW(dst, (uint32_t)(count)), memset(G + dst, (int)(v & 0xff), count)); }
 void guest_stos16(uint32_t dst, uint32_t v, uint32_t count) { for (uint32_t i = 0; i < count; i++) W16(dst + i * 2, v); }
 void guest_stos32(uint32_t dst, uint32_t v, uint32_t count) {
-    if (v == 0) { memset(G + dst, 0, (size_t)count * 4); return; }
+    if (v == 0) { (COW(dst, (uint32_t)((size_t)count * 4)), memset(G + dst, 0, (size_t)count * 4)); return; }
     for (uint32_t i = 0; i < count; i++) W32(dst + i * 4, v);
 }
 
@@ -154,7 +154,7 @@ void fpu_xtract(void) {
     FPUSH(f * 2.0);
 }
 void fpu_ldenv(uint32_t a) { FCW = R16(a); FSW_CC = R16(a + 4) & 0x4700; FTOP = (R16(a + 4) >> 11) & 7; }
-void fpu_stenv(uint32_t a) { memset(G + a, 0, 28); W16(a, FCW); W16(a + 4, fpu_sw()); W16(a + 8, 0xffff); }
+void fpu_stenv(uint32_t a) { (COW(a, (uint32_t)(28)), memset(G + a, 0, 28)); W16(a, FCW); W16(a + 4, fpu_sw()); W16(a + 8, 0xffff); }
 void fpu_save(uint32_t a) {
     fpu_stenv(a);
     for (int i = 0; i < 8; i++) WF80(a + 28 + i * 10, STI(i));
@@ -201,12 +201,12 @@ void hle_memcpy(void) {
     uint32_t d = R32(R.esp + 4), s = R32(R.esp + 8), n = R32(R.esp + 12);
     if (n > GUEST_SIZE || d > GUEST_SIZE - n || s > GUEST_SIZE - n)
         host_fatal("memcpy(%08x, %08x, %u) out of range, caller %08x", d, s, n, R32(R.esp));
-    if (n) memmove(G + d, G + s, n);
+    if (n) (COW(d, (uint32_t)(n)), memmove(G + d, G + s, n));
     R.eax = d; HRET();
 }
 void hle_memset(void) {
     uint32_t d = R32(R.esp + 4), c = R32(R.esp + 8), n = R32(R.esp + 12);
-    if (n) memset(G + d, (int)(c & 0xff), n);
+    if (n) (COW(d, (uint32_t)(n)), memset(G + d, (int)(c & 0xff), n));
     R.eax = d; HRET();
 }
 void hle_strlen(void) { R.eax = (uint32_t)strlen((char *)G + R32(R.esp + 4)); HRET(); }
@@ -318,6 +318,19 @@ static void fl_remove(uint32_t b) {
     if (n) W32(n + 12, p);
 }
 
+// online play: the allocator's host-side state, saved and restored around a pass whose guest memory writes
+// are undone (netplay.c)
+typedef struct { uint32_t top, used, peak, bins[NBINS], lbins[64]; } HeapState;
+static HeapState heap_saved;
+void heap_state_save(void) {
+    heap_saved.top = heap_top; heap_saved.used = heap_used; heap_saved.peak = heap_peak;
+    memcpy(heap_saved.bins, bins, sizeof bins); memcpy(heap_saved.lbins, lbins, sizeof lbins);
+}
+void heap_state_restore(void) {
+    heap_top = heap_saved.top; heap_used = heap_saved.used; heap_peak = heap_saved.peak;
+    memcpy(bins, heap_saved.bins, sizeof bins); memcpy(lbins, heap_saved.lbins, sizeof lbins);
+}
+
 void heap_init(void) {
     heap_top = HEAP_START - HDR;   // so payload of first block = HEAP_START (16 aligned)
     memset(bins, 0, sizeof bins); memset(lbins, 0, sizeof lbins);
@@ -404,7 +417,7 @@ uint32_t heap_realloc(uint32_t p, uint32_t n) {
     if (n <= old) return p;
     uint32_t q = heap_alloc(n);
     if (!q) return 0;
-    memcpy(G + q, G + p, old);
+    (COW(q, (uint32_t)(old)), memcpy(G + q, G + p, old));
     heap_free(p);
     return q;
 }
@@ -418,13 +431,13 @@ uint32_t guest_static_alloc(uint32_t n) {
     n = (n + 15) & ~15u;
     if (static_top + n > 0x00400000u) return heap_alloc(n);
     uint32_t r = static_top; static_top += n;
-    memset(G + r, 0, n);
+    (COW(r, (uint32_t)(n)), memset(G + r, 0, n));
     return r;
 }
 uint32_t guest_strdup(const char *s) {
     uint32_t n = (uint32_t)strlen(s) + 1;
     uint32_t a = heap_alloc(n);
-    memcpy(G + a, s, n);
+    (COW(a, (uint32_t)(n)), memcpy(G + a, s, n));
     return a;
 }
 
@@ -446,14 +459,14 @@ static int load_pe(const char *path) {
     uint16_t optsz = *(uint16_t *)(buf + pe + 20);
     uint32_t base = *(uint32_t *)(buf + pe + 24 + 28);
     uint32_t hdrsz = *(uint32_t *)(buf + pe + 24 + 60);
-    memcpy(G + base, buf, hdrsz);
+    (COW(base, (uint32_t)(hdrsz)), memcpy(G + base, buf, hdrsz));
     uint8_t *sec = buf + pe + 24 + optsz;
     for (int i = 0; i < nsec; i++, sec += 40) {
         uint32_t vsz = *(uint32_t *)(sec + 8), va = *(uint32_t *)(sec + 12);
         uint32_t rsz = *(uint32_t *)(sec + 16), rofs = *(uint32_t *)(sec + 20);
         uint32_t n = rsz < vsz ? rsz : vsz;
         if (vsz == 0) n = rsz;
-        memcpy(G + base + va, buf + rofs, n);
+        (COW(base + va, (uint32_t)(n)), memcpy(G + base + va, buf + rofs, n));
     }
     free(buf);
     return 1;

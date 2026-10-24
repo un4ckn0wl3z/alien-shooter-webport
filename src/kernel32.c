@@ -1,5 +1,6 @@
 // KERNEL32 / file system shims.
 #include "host.h"
+#include "netplay.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
@@ -144,6 +145,7 @@ static void k_ReadFile(void) {
     uint32_t h = ARG(0), buf = ARG(1), n = ARG(2), pread = ARG(3);
     FILE *f = fh(h);
     if (!f) { if (pread) W32(pread, 0); last_error = 6; SRET(0, 5); }
+    COW(buf, n);
     size_t got = fread(G + buf, 1, n, f);
     if (pread) W32(pread, (uint32_t)got);
     SRET(1, 5);
@@ -199,15 +201,17 @@ static void k_CloseHandle(void) {
 static void k_FlushFileBuffers(void) { FILE *f = fh(ARG(0)); if (f) fflush(f); SRET(1, 1); }
 static void k_GetFileType(void) { uint32_t h = ARG(0); SRET(h >= FH_BASE ? 1 : 2, 1); }
 
+// the wall clock; online play uses a fixed date advanced by the game clock, so every client sees the same time
+static time_t wall_time(void) { return net_mode != NET_OFF ? (time_t)(1104537600 + net_clock() / 1000) : time(NULL); }
 static void put_filetime(uint32_t a, time_t t) {
     uint64_t ft = ((uint64_t)t + 11644473600ull) * 10000000ull;
     W32(a, (uint32_t)ft); W32(a + 4, (uint32_t)(ft >> 32));
 }
 static void k_GetFileTime(void) {
     uint32_t h = ARG(0);
-    time_t t = time(NULL);
+    time_t t = wall_time();
     uint32_t hi = (h - FH_BASE) / 4;
-    if (h >= FH_BASE && hi < MAXF && files[hi].used) {
+    if (h >= FH_BASE && hi < MAXF && files[hi].used && net_mode == NET_OFF) {   // online: files differ in age per client
         struct stat st; if (!stat(files[hi].path, &st)) t = st.st_mtime;
     }
     for (int i = 1; i <= 3; i++) if (ARG(i)) put_filetime(ARG(i), t);
@@ -227,9 +231,9 @@ static void k_FileTimeToSystemTime(void) {
     put_systemtime(ARG(1), tm, 0);
     SRET(1, 2);
 }
-static void k_GetLocalTime(void) { time_t t = time(NULL); put_systemtime(ARG(0), localtime(&t), 0); SRET(0, 1); }
-static void k_GetSystemTime(void) { time_t t = time(NULL); put_systemtime(ARG(0), gmtime(&t), 0); SRET(0, 1); }
-static void k_GetTimeZoneInformation(void) { memset(G + ARG(0), 0, 172); SRET(0, 1); }
+static void k_GetLocalTime(void) { time_t t = wall_time(); put_systemtime(ARG(0), net_mode != NET_OFF ? gmtime(&t) : localtime(&t), 0); SRET(0, 1); }
+static void k_GetSystemTime(void) { time_t t = wall_time(); put_systemtime(ARG(0), gmtime(&t), 0); SRET(0, 1); }
+static void k_GetTimeZoneInformation(void) { (COW(ARG(0), (uint32_t)(172)), memset(G + ARG(0), 0, 172)); SRET(0, 1); }
 
 static void k_GetFileAttributesA(void) {
     char path[1024];
@@ -262,13 +266,13 @@ static void k_MoveFileA(void) {
 static void k_GetCurrentDirectoryA(void) {
     const char *d = "C:\\GAME";
     uint32_t n = ARG(0), buf = ARG(1);
-    if (n > strlen(d)) strcpy(GSTR(buf), d);
+    if (n > strlen(d)) { COW(buf, (uint32_t)strlen(d) + 1); strcpy(GSTR(buf), d); }
     SRET(strlen(d), 2);
 }
 static void k_GetModuleFileNameA(void) {
     const char *d = "C:\\GAME\\AlienShooter.exe";
     uint32_t buf = ARG(1), n = ARG(2);
-    snprintf(GSTR(buf), n, "%s", d);
+    COW(buf, n); snprintf(GSTR(buf), n, "%s", d);
     SRET(strlen(GSTR(buf)), 3);
 }
 
@@ -303,7 +307,7 @@ static void k_GetVersion(void) { SRET(0x0A280105u, 0); }
 static void k_GetVersionExA(void) {
     uint32_t p = ARG(0);
     uint32_t sz = R32(p);
-    memset(G + p + 4, 0, sz > 4 ? sz - 4 : 0);
+    (COW(p + 4, (uint32_t)(sz > 4 ? sz - 4 : 0)), memset(G + p + 4, 0, sz > 4 ? sz - 4 : 0));
     W32(p + 4, 5); W32(p + 8, 1); W32(p + 12, 2600); W32(p + 16, 2);
     strcpy(GSTR(p + 20), "Service Pack 3");
     SRET(1, 1);
@@ -313,7 +317,7 @@ static void k_GetCommandLineA(void) {
     if (!cmdline_ptr) { cmdline_ptr = guest_static_alloc(64); strcpy(GSTR(cmdline_ptr), "AlienShooter.exe"); }
     SRET(cmdline_ptr, 0);
 }
-static void k_GetStartupInfoA(void) { uint32_t p = ARG(0); memset(G + p, 0, 68); W32(p, 68); SRET(0, 1); }
+static void k_GetStartupInfoA(void) { uint32_t p = ARG(0); (COW(p, (uint32_t)(68)), memset(G + p, 0, 68)); W32(p, 68); SRET(0, 1); }
 static void k_GetEnvironmentStrings(void) {
     if (!env_ptr) { env_ptr = guest_static_alloc(64); memcpy(GSTR(env_ptr), "PATH=C:\\\0\0", 11); }
     SRET(env_ptr, 0);
@@ -335,7 +339,7 @@ static void k_HeapDestroy(void) { SRET(1, 1); }
 static void k_HeapAlloc(void) {
     uint32_t flags = ARG(1), n = ARG(2);
     uint32_t p = heap_alloc(n ? n : 1);
-    if (p && (flags & 8)) memset(G + p, 0, n);
+    if (p && (flags & 8)) (COW(p, (uint32_t)(n)), memset(G + p, 0, n));
     SRET(p, 3);
 }
 static void k_HeapFree(void) { heap_free(ARG(2)); SRET(1, 3); }
@@ -345,7 +349,7 @@ static void k_HeapReAlloc(void) {
     if (n <= old) SRET(p, 4);
     if (flags & 0x10) SRET(0, 4);    // HEAP_REALLOC_IN_PLACE_ONLY
     uint32_t q = heap_realloc(p, n);
-    if (q && (flags & 8)) memset(G + q + old, 0, n - old);
+    if (q && (flags & 8)) (COW(q + old, (uint32_t)(n - old)), memset(G + q + old, 0, n - old));
     SRET(q, 4);
 }
 static void k_HeapSize(void) { SRET(heap_size(ARG(2)), 3); }
@@ -366,7 +370,7 @@ static void k_VirtualAlloc(void) {
     uint32_t blk = heap_alloc(size + 0x10000);
     if (!blk) SRET(0, 4);
     uint32_t base = (blk + 0xffff) & ~0xffffu;
-    memset(G + base, 0, size);
+    (COW(base, (uint32_t)(size)), memset(G + base, 0, size));
     for (int i = 0; i < MAXV; i++) if (!vregions[i].size) {
         vregions[i].base = base; vregions[i].size = size; vregions[i].block = blk;
         (void)type;
@@ -384,7 +388,7 @@ static void k_VirtualFree(void) {
             } else if (type & 0x4000) {  // MEM_DECOMMIT
                 uint32_t end = addr + size;
                 if (end > vregions[i].base + vregions[i].size) end = vregions[i].base + vregions[i].size;
-                memset(G + addr, 0, end - addr);
+                (COW(addr, (uint32_t)(end - addr)), memset(G + addr, 0, end - addr));
             }
             SRET(1, 3);
         }
@@ -404,7 +408,7 @@ static void k_GetACP(void) { SRET(1252, 0); }
 static void k_GetOEMCP(void) { SRET(437, 0); }
 static void k_GetCPInfo(void) {
     uint32_t p = ARG(1);
-    memset(G + p, 0, 20);
+    (COW(p, (uint32_t)(20)), memset(G + p, 0, 20));
     W32(p, 1); W8(p + 4, '?');
     SRET(1, 2);
 }
@@ -472,18 +476,18 @@ static void k_CompareStringA(void) {
 }
 static void k_GetDateFormatA(void) {
     uint32_t buf = ARG(4); int32_t cap = (int32_t)ARG(5);
-    time_t t = time(NULL); char s[64];
-    strftime(s, sizeof s, "%Y-%m-%d", localtime(&t));
+    time_t t = wall_time(); char s[64];
+    strftime(s, sizeof s, "%Y-%m-%d", net_mode != NET_OFF ? gmtime(&t) : localtime(&t));
     if (cap == 0) SRET(strlen(s) + 1, 6);
-    snprintf(GSTR(buf), cap, "%s", s);
+    COW(buf, (uint32_t)cap); snprintf(GSTR(buf), cap, "%s", s);
     SRET(strlen(GSTR(buf)) + 1, 6);
 }
 static void k_GetTimeFormatA(void) {
     uint32_t buf = ARG(4); int32_t cap = (int32_t)ARG(5);
-    time_t t = time(NULL); char s[64];
-    strftime(s, sizeof s, "%H:%M:%S", localtime(&t));
+    time_t t = wall_time(); char s[64];
+    strftime(s, sizeof s, "%H:%M:%S", net_mode != NET_OFF ? gmtime(&t) : localtime(&t));
     if (cap == 0) SRET(strlen(s) + 1, 6);
-    snprintf(GSTR(buf), cap, "%s", s);
+    COW(buf, (uint32_t)cap); snprintf(GSTR(buf), cap, "%s", s);
     SRET(strlen(GSTR(buf)) + 1, 6);
 }
 
@@ -526,7 +530,7 @@ static void k_GetPrivateProfileStringA(void) {
     if (!app || !key) { W8(ret, 0); W8(ret + 1, 0); SRET(0, 6); }
     if (!ini_get(GSTR(file), GSTR(app), GSTR(key), v, sizeof v))
         snprintf(v, sizeof v, "%s", def ? GSTR(def) : "");
-    snprintf(GSTR(ret), size, "%s", v);
+    COW(ret, size); snprintf(GSTR(ret), size, "%s", v);
     SRET(strlen(GSTR(ret)), 6);
 }
 static void k_GetPrivateProfileIntA(void) {

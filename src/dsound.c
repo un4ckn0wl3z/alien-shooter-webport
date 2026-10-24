@@ -1,5 +1,6 @@
 // DirectSound 8 emulation: software mixer on SDL audio.
 #include "host.h"
+#include "netplay.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,9 @@ typedef struct {
     int channels, bits, rate, freq;
     int playing, looping;
     double pos;              // in frames
+    double vpos;             // online: the position the game sees, advanced by the game clock
+    int vplaying;            // online: the status the game sees
+    uint32_t vclock;
     float vol, panl, panr;
     int32_t vol_db, pan_db;
 } SBuf;
@@ -27,6 +31,29 @@ static SDL_AudioDeviceID dev;
 
 static void lock_audio(void) { if (dev) SDL_LockAudioDevice(dev); }
 static void unlock_audio(void) { if (dev) SDL_UnlockAudioDevice(dev); }
+
+// Online play: the game must read the same buffer positions and status on every client, so it sees them
+// advance with the game clock instead of the audio device; playback is pulled back to that position whenever
+// the two drift apart by more than 150 ms.
+static uint32_t frame_bytes(const SBuf *b) { return (uint32_t)(b->channels * b->bits / 8); }
+static void net_advance(SBuf *b) {
+    if (net_mode == NET_OFF) return;
+    uint32_t now = net_clock();
+    if (b->vplaying && b->size) {
+        double frames = (double)(b->size / frame_bytes(b));
+        b->vpos += (double)(now - b->vclock) * b->freq / 1000.0;
+        if (b->vpos >= frames) {
+            if (b->looping) b->vpos = fmod(b->vpos, frames);
+            else { b->vplaying = 0; b->vpos = 0; }
+        }
+    }
+    b->vclock = now;
+}
+static void net_follow(SBuf *b) {
+    if (net_mode == NET_OFF || !b->vplaying) return;
+    double d = b->pos - b->vpos;
+    if (d > b->freq * 0.15 || d < -b->freq * 0.15) { lock_audio(); b->pos = b->vpos; b->playing = 1; unlock_audio(); }
+}
 
 static SBuf *getb(uint32_t g) {
     uint32_t i = R32(g + 4);
@@ -54,7 +81,8 @@ static void SDLCALL audio_cb(void *ud, Uint8 *stream, int len) {
         uint32_t frames = b->size / (b->channels * b->bits / 8);
         if (!frames) continue;
         double step = (double)b->freq / MIX_RATE;
-        float gl = b->vol * b->panl, gr = b->vol * b->panr;
+        float mute = net_skip_render ? 0.0f : 1.0f;   // silent while an online guest catches up
+        float gl = b->vol * b->panl * mute, gr = b->vol * b->panr * mute;
         double pos = b->pos;
         for (int s = 0; s < n; s++) {
             uint32_t f0 = (uint32_t)pos;
@@ -136,7 +164,7 @@ static void ds_CreateSoundBuffer(void) {
     else {
         b->size = bytes;
         b->data = heap_alloc(bytes ? bytes : 16);
-        memset(G + b->data, 0, bytes);
+        (COW(b->data, (uint32_t)(bytes)), memset(G + b->data, 0, bytes));
         b->shared = calloc(1, sizeof(int)); *b->shared = 1;
         if (wfx) {
             b->channels = R16(wfx + 2); b->rate = R32(wfx + 4); b->bits = R16(wfx + 14);
@@ -149,7 +177,7 @@ static void ds_CreateSoundBuffer(void) {
     W32(out, b->g);
     SRET(0, 4);
 }
-static void ds_GetCaps(void) { memset(G + ARG(1) + 4, 0, R32(ARG(1)) > 4 ? R32(ARG(1)) - 4 : 0); SRET(0, 2); }
+static void ds_GetCaps(void) { (COW(ARG(1) + 4, (uint32_t)(R32(ARG(1)) > 4 ? R32(ARG(1)) - 4 : 0)), memset(G + ARG(1) + 4, 0, R32(ARG(1)) > 4 ? R32(ARG(1)) - 4 : 0)); SRET(0, 2); }
 static void ds_DuplicateSoundBuffer(void) {
     SBuf *o = getb(ARG(1));
     if (!o) SRET(0x80070057u, 3);
@@ -159,7 +187,7 @@ static void ds_DuplicateSoundBuffer(void) {
     SBuf *b = &bufs[i];
     uint32_t g = b->g;
     *b = *o;
-    b->g = g; b->ref = 1; b->playing = 0; b->pos = 0;
+    b->g = g; b->ref = 1; b->playing = 0; b->pos = 0; b->vplaying = 0; b->vpos = 0;
     if (b->shared) (*b->shared)++;
     unlock_audio();
     W32(ARG(2), g);
@@ -199,9 +227,15 @@ static void sb_GetCurrentPosition(void) {
     uint32_t play = 0, write = 0;
     if (b && b->size) {
         uint32_t fb = b->channels * b->bits / 8;
-        lock_audio();
-        play = ((uint32_t)b->pos * fb) % b->size;
-        unlock_audio();
+        if (net_mode != NET_OFF) {
+            net_advance(b);
+            net_follow(b);
+            play = ((uint32_t)b->vpos * fb) % b->size;
+        } else {
+            lock_audio();
+            play = ((uint32_t)b->pos * fb) % b->size;
+            unlock_audio();
+        }
         uint32_t lat = (uint32_t)(b->freq * 0.03) * fb;
         write = (play + lat) % b->size;
     }
@@ -224,7 +258,8 @@ static void sb_GetFrequency(void) { SBuf *b = getb(ARG(0)); W32(ARG(1), b ? b->f
 static void sb_GetStatus(void) {
     SBuf *b = getb(ARG(0));
     uint32_t st = 0;
-    if (b && b->playing) st = 1 | (b->looping ? 4 : 0);
+    if (b && net_mode != NET_OFF) net_advance(b);
+    if (b && (net_mode != NET_OFF ? b->vplaying : b->playing)) st = 1 | (b->looping ? 4 : 0);
     W32(ARG(1), st);
     SRET(0, 2);
 }
@@ -235,7 +270,9 @@ static void sb_Lock(void) {
     if (flags & 2) { off = 0; n = b->size; }
     if (flags & 1) {
         uint32_t fb = b->channels * b->bits / 8;
-        off = (((uint32_t)b->pos * fb) + (uint32_t)(b->freq * 0.03) * fb) % b->size;
+        net_advance(b);
+        double at = net_mode != NET_OFF ? b->vpos : b->pos;
+        off = (((uint32_t)at * fb) + (uint32_t)(b->freq * 0.03) * fb) % b->size;
     }
     off %= b->size;
     if (n > b->size) n = b->size;
@@ -248,12 +285,21 @@ static void sb_Lock(void) {
 }
 static void sb_Play(void) {
     SBuf *b = getb(ARG(0));
-    if (b) { lock_audio(); b->playing = 1; b->looping = (ARG(3) & 1) != 0; unlock_audio(); }
+    if (b) {
+        net_advance(b);
+        lock_audio(); b->playing = 1; b->looping = (ARG(3) & 1) != 0; unlock_audio();
+        b->vplaying = 1;
+        if (net_mode != NET_OFF) { lock_audio(); b->pos = b->vpos; unlock_audio(); }
+    }
     SRET(0, 4);
 }
 static void sb_SetCurrentPosition(void) {
     SBuf *b = getb(ARG(0));
-    if (b && b->size) { lock_audio(); b->pos = (double)(ARG(1) % b->size) / (b->channels * b->bits / 8); unlock_audio(); }
+    if (b && b->size) {
+        net_advance(b);
+        lock_audio(); b->pos = (double)(ARG(1) % b->size) / (b->channels * b->bits / 8); unlock_audio();
+        b->vpos = (double)(ARG(1) % b->size) / (b->channels * b->bits / 8);
+    }
     SRET(0, 2);
 }
 static void sb_SetVolume(void) { SBuf *b = getb(ARG(0)); if (b) { b->vol_db = (int32_t)ARG(1); apply_volpan(b); } SRET(0, 2); }
@@ -263,7 +309,7 @@ static void sb_SetFrequency(void) {
     if (b) b->freq = ARG(1) ? (int)ARG(1) : b->rate;
     SRET(0, 2);
 }
-static void sb_Stop(void) { SBuf *b = getb(ARG(0)); if (b) { lock_audio(); b->playing = 0; unlock_audio(); } SRET(0, 1); }
+static void sb_Stop(void) { SBuf *b = getb(ARG(0)); if (b) { net_advance(b); lock_audio(); b->playing = 0; unlock_audio(); b->vplaying = 0; } SRET(0, 1); }
 static void sb_Unlock(void) { SRET(0, 5); }
 static void sb_ok1(void) { SRET(0, 1); }
 static void sb_ok2(void) { SRET(0, 2); }

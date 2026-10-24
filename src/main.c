@@ -1,5 +1,6 @@
 // Host entry point: init SDL, load the game image, run the recompiled CRT entry.
 #include "host.h"
+#include "netplay.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,7 +44,7 @@ void host_shutdown(void) {
 
 void host_sync_fs(void) {
 #ifdef __EMSCRIPTEN__
-    if (!g_fs_dirty) return;
+    if (!g_fs_dirty || net_mode == NET_GUEST) return;   // an online guest's saves live in memory only
     g_fs_dirty = 0;
     EM_ASM(FS.syncfs(false, function (err) { if (err) console.log('save sync failed', err); }););
 #endif
@@ -89,12 +90,56 @@ static int tact_once(void) {
 }
 
 #ifdef __EMSCRIPTEN__
+static void game_exit(void) {
+    host_log("game requested exit\n");
+    host_sync_fs();
+    emscripten_cancel_main_loop();
+    EM_ASM(if (Module.onGameExit) Module.onGameExit(););
+}
+// Online play: the host runs the game at a fixed 60 frames per second of real time (each frame's input goes out
+// as one bundle). A guest runs a frame for each bundle received: when more than a few are waiting (joining
+// late, or after a hiccup) it simulates them without drawing, within a time budget per animation frame.
+static int background;      // called from the page's worker timer: ticks may be far apart, so catch up more
+static int net_frames(void) {
+    if (net_mode == NET_HOST) {
+        static double last, acc;
+        double now = emscripten_get_now();
+        if (!last) last = now;
+        acc += now - last; last = now;
+        if (acc > (background ? 1000 : 250)) acc = background ? 1000 : 250;
+        int n = 0;
+        while (acc >= 1000.0 / 60 && n < (background ? 60 : 4)) { acc -= 1000.0 / 60; n++; }
+        for (int i = 0; i < n; i++) if (tact_once()) return 1;
+        return 0;
+    }
+    double t0 = emscripten_get_now();
+    while (net_pending() > 3 && emscripten_get_now() - t0 < 25) {
+        net_skip_render = 1;
+        if (tact_once()) return 1;
+    }
+    net_skip_render = net_pending() > 3;
+    for (int i = 0; i < 2 && net_pending() > 0; i++) {
+        if (tact_once()) return 1;
+        if (net_pending() < 2) break;
+    }
+    net_skip_render = 0;
+    EM_ASM({ if (Module.onNetStatus) Module.onNetStatus($0, $1); }, net_pending(), net_tact());
+    return 0;
+}
+static void em_frame(void);
+// Browsers stop animation frames in hidden tabs; an online game keeps running from the page's worker timer
+// (web/shell.html) so a host in the background doesn't freeze everyone else's game.
+EMSCRIPTEN_KEEPALIVE void port_background_tick(void) {
+    if (net_mode != NET_HOST && net_mode != NET_GUEST) return;
+    background = 1;
+    em_frame();
+    background = 0;
+}
 static void em_frame(void) {
-    if (tact_once()) {
-        host_log("game requested exit\n");
-        host_sync_fs();
-        emscripten_cancel_main_loop();
-        EM_ASM(if (Module.onGameExit) Module.onGameExit(););
+    if (net_mode == NET_HOST || net_mode == NET_GUEST) {
+        if (net_frames()) { game_exit(); return; }
+    } else if (tact_once()) {
+        game_exit();
         return;
     }
     static uint32_t last_sync;
@@ -109,7 +154,9 @@ void host_tact_loop(void) {
 #ifdef __EMSCRIPTEN__
     emscripten_set_main_loop(em_frame, 0, 1);
 #else
-    while (!tact_once()) {}
+    while (!tact_once()) {
+        if (net_mode == NET_GUEST && !net_pending()) { host_log("netplay: replay finished at frame %u\n", net_tact()); host_shutdown(); exit(0); }
+    }
     R.ecx = R32(APP_PTR);
 #endif
 }
@@ -218,6 +265,7 @@ int main(int argc, char **argv) {
         host_log("Cannot load %s. Pass the game directory as the first argument.\n", exe);
         return 1;
     }
+    net_init();
     coop_init();
     runtime_run_entry(GAME_ENTRY);
     host_shutdown();

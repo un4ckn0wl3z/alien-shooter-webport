@@ -87,7 +87,8 @@
       <button type="submit">Create and play</button>
     </form>
     <p class="note" style="color:var(--muted);font-size:12px;margin:8px 0 0">
-      The host runs the game and streams it to the other players, who can join at any time (up to 4 players in total).
+      Every player runs the game in their own browser at full quality; only the players' input travels between them.
+      Players can join at any time (up to 4 in total); a late joiner first catches up with the game.
       Enemies get tougher as more players join.
     </p>
   </section>
@@ -144,7 +145,7 @@
         ' <span class="badge">' + r.players.length + '/' + r.max + '</span></td><td><span class="badge ' + r.status + '">' +
         esc(r.status) + '</span></td><td>' + action + '</td></tr>';
     }).join('');
-    document.querySelectorAll('[data-join]').forEach(b => b.onclick = () => { location.href = '/guest.html?room=' + b.dataset.join; });
+    document.querySelectorAll('[data-join]').forEach(b => b.onclick = () => { location.href = '/play/?room=' + b.dataset.join + '&role=guest'; });
   }
   async function loadRecent() {
     try {

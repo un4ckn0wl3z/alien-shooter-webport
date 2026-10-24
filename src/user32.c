@@ -1,5 +1,6 @@
 // USER32 shims: window, message queue, input translation (SDL2).
 #include "host.h"
+#include "netplay.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,12 +69,11 @@ static void mouse_moved(int wx, int wy) {
 
 // Scripted input for testing: ASPORT_INPUT="frame:key:VK;frame:click:x,y;frame:rclick:x,y;frame:move:x,y;
 // frame:down:VK;frame:up:VK;frame:ldown:x,y;frame:lup:x,y;frame:char:c"
-uint32_t host_frame_count(void);
 static void scripted_input(void) {
     static char *spec; static int init; static uint32_t last = 0xffffffffu;
     if (!init) { init = 1; const char *e = getenv("ASPORT_INPUT"); if (e) spec = strdup(e); }
     if (!spec) return;
-    uint32_t fr = host_frame_count();
+    uint32_t fr = net_tact();      // game frames, so tests that skip drawing see the same timing
     if (fr == last) return;
     last = fr;
     char *copy = strdup(spec);
@@ -127,6 +127,8 @@ void user32_pump_events(void) {
 }
 
 static void handle_event(SDL_Event e) {
+        // the determinism test compares runs, so only scripted input may reach the game
+        if (net_mode == NET_TEST && e.type != SDL_QUIT && e.type != SDL_WINDOWEVENT) return;
         switch (e.type) {
         case SDL_QUIT:
             quit_requested = 1;
@@ -190,8 +192,15 @@ static void handle_event(SDL_Event e) {
             break;
         }
         case SDL_WINDOWEVENT:
-            if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) post(0x1C, 1, 0);
-            else if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) post(0x1C, 0, 0);
+            // The engine pauses while its window is inactive (WM_ACTIVATEAPP 0). The port never tells it so: the
+            // game keeps running when the mouse or focus leaves it (and online, one client must never pause on
+            // its own). Mouse buttons held at that moment are released so the hero doesn't keep firing; SDL
+            // releases held keys itself.
+            if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST || e.window.event == SDL_WINDOWEVENT_LEAVE) {
+                uint32_t lp = ((uint32_t)(mouse_y & 0xffff) << 16) | (uint32_t)(mouse_x & 0xffff);
+                if (mouse_buttons & 1) { mouse_buttons &= ~1u; post(0x202, mouse_buttons, lp); }
+                if (mouse_buttons & 2) { mouse_buttons &= ~2u; post(0x205, mouse_buttons, lp); }
+            }
             break;
         }
 }

@@ -1,5 +1,6 @@
 // GDI32, WINMM, ADVAPI32 (registry), OLE32, SHELL32, COMDLG32 shims + COM helpers + shim lookup.
 #include "host.h"
+#include "netplay.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +20,7 @@ static void g_CreateDIBSection(void) {
     if (h < 0) h = -h;
     uint32_t stride = ((w * bpp + 31) / 32) * 4;
     uint32_t bits = heap_alloc(stride * h + 16);
-    memset(G + bits, 0, stride * h);
+    (COW(bits, (uint32_t)(stride * h)), memset(G + bits, 0, stride * h));
     if (ppv) W32(ppv, bits);
     SRET(0x00080000 | (bits >> 8 & 0xffff), 6);
 }
@@ -55,7 +56,8 @@ const ShimDef shims_gdi32[] = {
 };
 
 // ---------------------------------------------------------------- WINMM
-static void w_timeGetTime(void) { SRET(host_ticks(), 0); }
+// online play runs on a clock derived from the frame number, so every client computes the same game
+static void w_timeGetTime(void) { SRET(net_mode != NET_OFF ? net_clock() : host_ticks(), 0); }
 static void w_ret0_1(void) { SRET(0, 1); }
 static void w_ret0_2(void) { SRET(0, 2); }
 static void w_mciSendStringA(void) {
@@ -145,7 +147,7 @@ static void a_RegQueryValueExA(void) {
                 W32(plen, vals[i].len);
                 if (pdata) {
                     if (cap < vals[i].len) SRET(234, 6);
-                    memcpy(G + pdata, vals[i].data, vals[i].len);
+                    (COW(pdata, (uint32_t)(vals[i].len)), memcpy(G + pdata, vals[i].data, vals[i].len));
                 }
             }
             SRET(0, 6);
@@ -235,7 +237,7 @@ uint32_t com_vtable(int n, const GFunc *methods, const char *prefix) {
 }
 uint32_t com_new(uint32_t vtbl, uint32_t size) {
     uint32_t o = heap_alloc(size < 16 ? 16 : size);
-    memset(G + o, 0, size < 16 ? 16 : size);
+    (COW(o, (uint32_t)(size < 16 ? 16 : size)), memset(G + o, 0, size < 16 ? 16 : size));
     W32(o, vtbl);
     return o;
 }

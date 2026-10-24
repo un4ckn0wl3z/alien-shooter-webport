@@ -11,6 +11,7 @@
 // +24 last char, +28 last key.
 #include "host.h"
 #include "coop.h"
+#include "netplay.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -40,7 +41,7 @@ static Slot slots[COOP_MAX_PLAYERS];
 static char local_name[48] = "P1";
 static GFunc orig_control;
 static int test_mode, test_players;
-static int per_player_views;   // render one view per player (web default; PORT_COOP_SPLIT=1 natively)
+static int per_player_views;   // render all players' views into a 2x2 grid (native test: PORT_COOP_SPLIT=1)
 static int views_active(void) { return per_player_views && coop_player_count() > 1; }
 
 static uint32_t app_obj(void) { return R32(APP_PTR); }
@@ -119,7 +120,7 @@ static void spawn_hero(int slot) {
 static void manage_slot(int s) {
     Slot *sl = &slots[s];
     uint32_t h = flagman(s), h0 = flagman(0), app = app_obj();
-    uint32_t now = host_frame_count();
+    uint32_t now = net_tact();
     // The engine clears a player's flagman when its hero dies. A guest that had a hero waits ~3 s before
     // respawning next to the host; a guest that never had one (just joined, or a new map) spawns at once.
     if (!h || h != sl->hero) {
@@ -129,7 +130,7 @@ static void manage_slot(int s) {
         return;
     }
     if (!h0 || !app) return;
-    if (views_active()) {
+    if (views_active() || net_mode != NET_OFF) {
         // with their own camera a guest may roam freely; only a dying hero needs attention
         if ((int32_t)unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0) <= 0) {
             if (!sl->dead_since) { sl->dead_since = now ? now : 1; host_log("coop: player %d died\n", s + 1); }
@@ -164,11 +165,37 @@ static void fill_input(int s) {
     float camx = (float)F32(app + 80), camy = (float)F32(app + 84);
     CoopInput in = sl->in;
     if (views_active() && (sl->camx || sl->camy)) { camx = sl->camx; camy = sl->camy; }
+    if (in.world) {
+        // online: the cursor arrives in world coordinates (converted with the guest's own camera)
+        W32(sl->input + 0, in.flags);
+        W32(sl->input + 4, 0);
+        WF32(sl->input + 8, in.wx);
+        WF32(sl->input + 12, in.wy);
+        WF32(sl->input + 16, in.wx - camx);
+        WF32(sl->input + 20, in.wy - camy);
+        W32(sl->input + 24, in.chr);
+        W32(sl->input + 28, in.key);
+        sl->in.chr = sl->in.key = 0;
+        return;
+    }
     if (test_mode) {
         // scripted test pattern: walk right/left and fire ahead of the hero
-        uint32_t f = host_frame_count() + 37 * s, h = flagman(s);
+        uint32_t f = net_tact() + 37 * s, h = flagman(s);
         in.flags = ((f / 120) % 2 ? 0x100 : 0x80) | ((f / 60) % 2 ? 0x4000 | 0x21 : 0);
         if (h) { in.x = (int)(F32(h + 48) - camx) + (s == 2 ? -150 : 150); in.y = (int)(F32(h + 52) - camy); }
+        // aim at the nearest alien within 400 px, firing continuously
+        uint32_t world = R32(0x00492B6Cu), n = world ? R32(world + 52 + 4) : 0, arr = world ? R32(world + 52 + 12) : 0;
+        double bd = 400.0 * 400.0;
+        for (uint32_t k = 0; h && arr && k < n; k++) {
+            uint32_t u = R32(arr + 4 * k);
+            if (!u || unit_action(u, ACT_GET_ARMY, 0, 0, 0) != 1 || (int32_t)unit_action(u, 87, 0, 0, 0) <= 0) continue;
+            double dx = F32(u + 48) - F32(h + 48), dy = F32(u + 52) - F32(h + 52);
+            if (dx * dx + dy * dy < bd) {
+                bd = dx * dx + dy * dy;
+                in.x = (int)(F32(u + 48) - camx); in.y = (int)(F32(u + 52) - F32(u + 56) - camy);
+                in.flags = 0x4000 | 0x21;
+            }
+        }
     }
     W32(sl->input + 0, in.flags);
     W32(sl->input + 4, 0);
@@ -190,7 +217,7 @@ static void run_test_script(void) {
     if (!init) { init = 1; const char *e = getenv("PORT_TEST_SCRIPT"); if (e) spec = strdup(e); }
     if (!spec) return;
     static uint32_t last = 0xffffffffu;
-    uint32_t fr = host_frame_count();
+    uint32_t fr = net_tact();
     if (fr == last) return;
     last = fr;
     if (getenv("PORT_TEST_WATCH")) {
@@ -208,6 +235,50 @@ static void run_test_script(void) {
         else if (!strcmp(cmd, "kill") && h) unit_action(h, ACT_DAMAGE, 999999u, 0u, 0u);
         else if (!strcmp(cmd, "give") && h) { unit_action(h, 54 /*ACT_ADD_ITEM*/, (uint32_t)(260 + x), 0, 0); unit_action(h, 93 /*ACT_ADD_AMMO*/, 500u, (uint32_t)x, 0); }
         else if (!strcmp(cmd, "gkey") && p > 0 && p < COOP_MAX_PLAYERS) { slots[p].in.key = (uint32_t)x; slots[p].in.chr = (uint32_t)x; }
+        else if (!strcmp(cmd, "hunt") && h) {   // move player P 150 px left of the nearest live enemy
+            uint32_t world = R32(0x00492B6Cu), n = world ? R32(world + 52 + 4) : 0, arr = world ? R32(world + 52 + 12) : 0, best = 0;
+            double bd = 1e18;
+            for (uint32_t k = 0; arr && k < n; k++) {
+                uint32_t u = R32(arr + 4 * k);
+                if (!u || unit_action(u, ACT_GET_ARMY, 0, 0, 0) == 0 || (int32_t)unit_action(u, 87, 0, 0, 0) <= 0) continue;
+                double dx = F32(u + 48) - F32(h + 48), dy = F32(u + 52) - F32(h + 52);
+                if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = u; }
+            }
+            if (best) {
+                host_log("hunt: enemy %08x nvid %d army %u hp %d at %.0f,%.0f\n", best, (int)R32(R32(best + 28) + 4),
+                         unit_action(best, ACT_GET_ARMY, 0, 0, 0), (int32_t)unit_action(best, 87, 0, 0, 0), F32(best + 48), F32(best + 52));
+                unit_action(h, ACT_CHANGE_COOR, (uint32_t)(int)(F32(best + 48) - 150), (uint32_t)(int)F32(best + 52), (uint32_t)(int)F32(best + 56));
+            }
+        }
+        else if (!strcmp(cmd, "spawn") && h) {  // create monster type x 150 px right of player P's hero
+            uint32_t app = app_obj(), vid = guest_call_this(VID_LOOKUP_FN, app, 1, (uint32_t)x);
+            uint32_t u = vid ? guest_call_this(R32(R32(app) + 32), app, 6, vid, fbits((float)F32(h + 48) + 150), fbits((float)F32(h + 52)), fbits((float)F32(h + 56)), 0u, 0u) : 0;
+            host_log("spawn: monster %d -> %08x army %u hp %d\n", x, u, u ? unit_action(u, ACT_GET_ARMY, 0, 0, 0) : 0, u ? (int32_t)unit_action(u, 87, 0, 0, 0) : 0);
+        }
+        else if (!strcmp(cmd, "units")) {   // dump every unit (to compare runs)
+            uint32_t world = R32(0x00492B6Cu), n = world ? R32(world + 56) : 0, arr = world ? R32(world + 64) : 0;
+            for (uint32_t k = 0; arr && k < n; k++) {
+                uint32_t u = R32(arr + 4 * k), v = u ? R32(u + 28) : 0;
+                if (!u) continue;
+                host_log("unit %u: nvid %d flags %08x pos %.3f %.3f %.3f raw", k, v ? (int)R32(v + 4) : -1, R32(u + 40), F32(u + 48), F32(u + 52), F32(u + 56));
+                for (int o = 0; o < 512; o += 4) host_log(" %08x", R32(u + o));
+                host_log("\n");
+            }
+        }
+        else if (!strcmp(cmd, "time")) host_log("time: [4905FC]=%08x [[4905FC]]=%08x [4905F8]=%f\n", R32(0x4905FCu), R32(0x4905FCu) < GUEST_SIZE ? R32(R32(0x4905FCu)) : 0, F32(0x4905F8u));
+        else if (!strcmp(cmd, "enemies")) {
+            uint32_t world = R32(0x00492B6Cu), n = world ? R32(world + 52 + 4) : 0, arr = world ? R32(world + 52 + 12) : 0, alive = 0;
+            for (uint32_t k = 0; arr && k < n; k++) {
+                uint32_t u = R32(arr + 4 * k);
+                if (u && unit_action(u, ACT_GET_ARMY, 0, 0, 0) == 1 && (int32_t)unit_action(u, 87, 0, 0, 0) > 0) {
+                    alive++;
+                    host_log("  alien %08x hp %d at %.0f,%.0f\n", u, (int32_t)unit_action(u, 87, 0, 0, 0), F32(u + 48), F32(u + 52));
+                }
+            }
+            for (int i = 0; i < COOP_MAX_PLAYERS; i++) if (flagman(i))
+                host_log("  P%d at %.0f,%.0f hp %d\n", i + 1, F32(flagman(i) + 48), F32(flagman(i) + 52), (int32_t)unit_action(flagman(i), 87, 0, 0, 0));
+            host_log("enemies alive: %u\n", alive);
+        }
         else if (!strcmp(cmd, "weapons")) {
             uint32_t vid9 = guest_call_this(VID_LOOKUP_FN, app_obj(), 1, HERO_VID), link = vid9 ? R32(vid9 + 92) : 0;
             host_log("weapons: hero type link %08x (nvid %d)", link, link ? (int)R32(link + 4) : -1);
@@ -239,18 +310,17 @@ static void run_test_script(void) {
 static void control_wrapper(void) {
     uint32_t self = R.ecx;
     if (self == player_obj(0)) { run_test_script(); R.ecx = self; }
-    if (self == player_obj(0) && getenv("PORT_COOP_NETTEST") && host_frame_count() > (uint32_t)atoi(getenv("PORT_COOP_NETTEST"))) {
-        // exercise the network input path natively: join slot 1 and hold "right + fire"
-        void coop_net_input(int, int, int, int, int, int);
-        if (!slots[1].active) coop_set_slot(1, 1, "NET TEST");
-        coop_net_input(1, 0x100 | 0x4000 | 0x21, 60000, 30000, 0, 0);
-        R.ecx = self;
-    }
     if (self == player_obj(0)) {
-        if (test_mode && host_frame_count() > (uint32_t)test_mode)
-            for (int s = 1; s <= test_players; s++) if (!slots[s].active) coop_set_slot(s, 1, s == 1 ? "BOT 2" : s == 2 ? "BOT 3" : "BOT 4");
+        if (test_mode && net_tact() > (uint32_t)test_mode) {
+            static int joined;
+            for (int s = 1; s <= test_players; s++) {
+                const char *name = s == 1 ? "BOT 2" : s == 2 ? "BOT 3" : "BOT 4";
+                if (net_mode != NET_OFF) { if (!(joined & (1 << s))) { joined |= 1 << s; net_host_join(s, name); } }   // join through the bundles
+                else if (!slots[s].active) coop_set_slot(s, 1, name);
+            }
+        }
         for (int s = 1; s < COOP_MAX_PLAYERS; s++) if (slots[s].active) manage_slot(s);
-        if (coop_player_count() > 1 || bal_dirty()) { if (host_frame_count() % 15 == 0) balance_enemies(); }
+        if (coop_player_count() > 1 || bal_dirty()) { if (net_tact() % 15 == 0) balance_enemies(); }
     } else {
         for (int s = 1; s < COOP_MAX_PLAYERS; s++) {
             if (self == player_obj(s) && slots[s].active && flagman(s)) {
@@ -268,6 +338,43 @@ static void control_wrapper(void) {
 }
 
 void coop_set_input(int slot, const CoopInput *in) { if (slot > 0 && slot < COOP_MAX_PLAYERS) slots[slot].in = *in; }
+// native online test: a test bot's input (walk, aim at the nearest alien and fire), cursor in world
+// coordinates, so it travels in the bundles like a real guest's; returns 0 when slot s isn't a bot
+int coop_bot_input(int s, uint32_t *flags, float *wx, float *wy) {
+    uint32_t h = s > 0 && s < COOP_MAX_PLAYERS ? flagman(s) : 0;
+    if (!test_mode || !h || !slots[s].active) return 0;
+    uint32_t f = net_tact() + 37 * s;
+    *flags = ((f / 120) % 2 ? 0x100 : 0x80) | ((f / 60) % 2 ? 0x4000 | 0x21 : 0);
+    *wx = (float)F32(h + 48) + (s == 2 ? -150 : 150);
+    *wy = (float)F32(h + 52);
+    uint32_t world = R32(0x00492B6Cu), n = world ? R32(world + 52 + 4) : 0, arr = world ? R32(world + 52 + 12) : 0;
+    double bd = 400.0 * 400.0;
+    for (uint32_t k = 0; arr && k < n; k++) {
+        uint32_t u = R32(arr + 4 * k);
+        if (!u || unit_action(u, ACT_GET_ARMY, 0, 0, 0) != 1 || (int32_t)unit_action(u, 87, 0, 0, 0) <= 0) continue;
+        double dx = F32(u + 48) - F32(h + 48), dy = F32(u + 52) - F32(h + 52);
+        if (dx * dx + dy * dy < bd) {
+            bd = dx * dx + dy * dy;
+            *wx = (float)F32(u + 48); *wy = (float)(F32(u + 52) - F32(u + 56));
+            *flags = 0x4000 | 0x21;
+        }
+    }
+    return 1;
+}
+// online play: a guest's input for this frame, cursor in world coordinates; a key press is kept until Control
+// consumes it
+void coop_set_input_world(int slot, uint32_t flags, float wx, float wy, uint32_t chr, uint32_t key) {
+    if (slot <= 0 || slot >= COOP_MAX_PLAYERS) return;
+    CoopInput *in = &slots[slot].in;
+    in->world = 1; in->flags = flags; in->wx = wx; in->wy = wy;
+    if (key) { in->key = key; in->chr = chr; }
+}
+// the camera (top-left, world) of the last view drawn for a player; the host's is the engine's own
+void coop_view_camera(int slot, float *x, float *y) {
+    uint32_t app = app_obj();
+    if (slot > 0 && slot < COOP_MAX_PLAYERS && (slots[slot].camx || slots[slot].camy)) { *x = slots[slot].camx; *y = slots[slot].camy; return; }
+    *x = app ? (float)F32(app + 80) : 0; *y = app ? (float)F32(app + 84) : 0;
+}
 void coop_set_slot(int slot, int active, const char *name) {
     if (slot <= 0 || slot >= COOP_MAX_PLAYERS) return;
     Slot *sl = &slots[slot];
@@ -298,6 +405,33 @@ int coop_label_pos(int i, float *x, float *y, int *hp_percent) {
     int hp = (int32_t)unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0);
     *hp_percent = hp < 0 ? 0 : hp > 100 ? 100 : hp;
     return 1;
+}
+
+// ---------------------------------------------------------------- aliens hunt every player
+// A unit's target search (0x444A80) scans all units for most armies, but for the aliens (army 1) it only ever
+// looks at player 1's hero, so in co-op they ignored the guests. With guests present, an alien's search is run
+// once per player, with that player's object standing in as player 1 (app+576), and the nearest target found
+// wins; when the host is dead the aliens still go for the guests.
+void f_444a80(void);
+void host_find_target(void) {
+    uint32_t self = R.ecx, app = app_obj(), ret = R32(R.esp), esp0 = R.esp;
+    if (!app || coop_player_count() < 2 || (R32(self + 40) & 0x1800) != 0x800) { f_444a80(); return; }
+    uint32_t p0 = R32(app + 576), best = 0;
+    double bd = 0;
+    for (int i = 0; i < COOP_MAX_PLAYERS; i++) {
+        uint32_t pi = R32(app + 576 + 4 * i);
+        if (!pi || !R32(pi + 16) || (i > 0 && !slots[i].active)) continue;
+        R.esp = esp0; W32(R.esp, ret); R.ecx = self;   // the search returns (pops the return address) each time
+        W32(app + 576, pi);
+        f_444a80();
+        W32(app + 576, p0);
+        uint32_t t = R.eax;
+        if (!t) continue;
+        double dx = F32(t + 48) - F32(self + 48), dy = F32(t + 52) - F32(self + 52), d = dx * dx + dy * dy;
+        if (!best || d < bd) { best = t; bd = d; }
+    }
+    R.esp = esp0 + 4;
+    R.eax = best;
 }
 
 // ---------------------------------------------------------------- balance
@@ -493,7 +627,7 @@ static void draw_guest_hud(int s) {
     int hp = h ? (int32_t)unit_action(h, ACT_GET_HP_, 0, 0, 0) : 0;
     int pct = h ? (int32_t)unit_action(h, ACT_GET_PERCENT_HP, 0, 0, 0) : 0;
     if (!h || hp <= 0) {
-        uint32_t since = slots[s].dead_since, now = host_frame_count();
+        uint32_t since = slots[s].dead_since, now = net_tact();
         int left = since && now - since < 180 ? (int)((180 - (now - since)) / 60) + 1 : 0;
         if (left) snprintf(buf, sizeof buf, thai ? "เกิดใหม่ใน %d" : "RESPAWN IN %d", left);
         else snprintf(buf, sizeof buf, "%s", thai ? "กำลังเกิดใหม่" : "RESPAWNING");
@@ -530,7 +664,9 @@ static void draw_guest_hud(int s) {
     (void)W;
 }
 
+static int in_view_pass;             // online: labels and HUD are drawn with this client's own view, not at Present
 void coop_draw_overlay(void) {
+    if (net_mode != NET_OFF && !in_view_pass) return;
     if (coop_player_count() < 2) return;
     if (view_player > 0) draw_guest_hud(view_player);   // first, so the name labels stay on top
     for (int i = 0; i < COOP_MAX_PLAYERS; i++) {
@@ -569,8 +705,92 @@ void d3d_set_view_grid(int cols);
 void d3d_snapshot_view(int k);
 void d3d_clear_view(int k);
 void d3d_compose_views(void);
+// Online, each client draws only its own player's view. The engine's camera move (SetPosition) can't be used
+// for a guest's view: it relinks the moved status bar and cursor sprites in the spatial grid, which reorders
+// the grid cells and so changes what later area queries see. Instead the camera fields and those sprites are
+// shifted by direct writes, the Direct3D view is shifted in the shim, and everything is written back exactly
+// after drawing, so drawing leaves the game state identical on every client.
+typedef struct { uint32_t u, x, y; } SavedSprite;
+static SavedSprite saved_sp[256];
+static int nsaved;
+static void shift_sprite_chain(uint32_t u, float dx, float dy) {
+    for (int depth = 0; u && u < GUEST_SIZE && nsaved < 256 && depth < 8; u = R32(u + 64), depth++) {
+        SavedSprite *sv = &saved_sp[nsaved++];
+        sv->u = u; sv->x = R32(u + 48); sv->y = R32(u + 52);
+        WF32(u + 48, F32(u + 48) + dx);
+        WF32(u + 52, F32(u + 52) + dy);
+    }
+}
+void d3d_shift_view(float dx, float dy);
+void d3d_unshift_view(void);
+static void render_own_view(uint32_t gfx, uint32_t arg, int s) {
+    uint32_t app = app_obj(), h = s > 0 ? flagman(s) : 0, g = R32(GFX_PTR_);
+    if (s <= 0 || !app || !g || !slots[s].active || (!h && !slots[s].camx && !slots[s].camy)) {
+        // the host, or a guest whose hero hasn't spawned yet: the engine's own view
+        guest_call_this(RENDER_FN, gfx, 1, arg);
+        in_view_pass = 1; coop_draw_overlay(); in_view_pass = 0;
+        return;
+    }
+    // the camera top-left SetPosition would choose: centred on the hero, kept inside the map
+    float camx = (float)F32(app + 80), camy = (float)F32(app + 84), nx, ny;
+    if (h) {
+        nx = (float)(F32(h + 48) - F32(g + 576) * 0.5f);
+        ny = (float)(F32(h + 52) - F32(h + 56) - F32(g + 580) * 0.5f);
+        float x0 = (float)(F32(app + 64) - F32(g + 596)), x1 = (float)(F32(app + 68) - F32(g + 600));
+        float y0 = (float)(F32(app + 72) - F32(g + 604)), y1 = (float)(F32(app + 76) - F32(g + 608));
+        if (nx < x0) nx = x0;
+        if (nx > x1) nx = x1;
+        if (ny < y0) ny = y0;
+        if (ny > y1) ny = y1;
+    } else {
+        nx = slots[s].camx; ny = slots[s].camy;     // dead: keep watching where they fell
+    }
+    float dx = nx - camx, dy = ny - camy;
+    uint32_t saved[5] = { R32(app + 80), R32(app + 84), R32(app + 600), R32(app + 604), R32(app + 572) };
+    WF32(app + 80, nx); WF32(app + 84, ny);
+    WF32(app + 600, F32(app + 600) + dx); WF32(app + 604, F32(app + 604) + dy);
+    W32(app + 572, (uint32_t)s);
+    nsaved = 0;
+    uint32_t n = R32(app + 628), arr = R32(app + 636);
+    for (uint32_t k = 0; arr && k < n && k < 200; k++) shift_sprite_chain(R32(arr + 4 * k), dx, dy);
+    shift_sprite_chain(R32(CURSOR_PTR), dx, dy);
+    d3d_shift_view(dx, dy);
+    slots[s].camx = nx; slots[s].camy = ny;
+    hide_personal_hud();
+    guest_call_this(RENDER_FN, gfx, 1, arg);
+    restore_hud();
+    view_player = s; in_view_pass = 1;
+    coop_draw_overlay();
+    view_player = 0; in_view_pass = 0;
+    d3d_unshift_view();
+    for (int i = 0; i < nsaved; i++) { W32(saved_sp[i].u + 48, saved_sp[i].x); W32(saved_sp[i].u + 52, saved_sp[i].y); }
+    W32(app + 80, saved[0]); W32(app + 84, saved[1]); W32(app + 600, saved[2]); W32(app + 604, saved[3]); W32(app + 572, saved[4]);
+}
+
+static int test_skip_every;          // NET_TEST: skip drawing every Nth frame (PORT_NET_SKIP)
 void host_render_views(void) {
     uint32_t gfx = R.ecx, arg = R32(R.esp), app = app_obj();
+    if (net_mode != NET_OFF) {
+        int skip = net_skip_render || (test_skip_every > 0 && net_tact() % (uint32_t)test_skip_every == 0);
+        // Every client runs the host's view through the engine, because drawing feeds back into the game (the
+        // engine's software depth buffer, effects updated while drawn). A guest doesn't show that picture; it
+        // then draws its own view in a pass whose guest memory writes are undone.
+        int own = net_view_slot();
+        net_stack_save();
+        if (own <= 0) {
+            if (!skip) render_own_view(gfx, arg, 0);
+            else guest_call_this(RENDER_FN, gfx, 1, arg);
+        } else {
+            extern int d3d_draw_off;
+            d3d_draw_off = 1;
+            guest_call_this(RENDER_FN, gfx, 1, arg);
+            d3d_draw_off = 0;
+            if (!skip) { net_cow_begin(); render_own_view(gfx, arg, own); net_cow_end(); }
+        }
+        net_stack_restore();
+        R.esp += 4;
+        return;
+    }
     int multi = views_active() && app;
     d3d_set_view_grid(multi ? 2 : 1);
     if (!multi) {
@@ -611,11 +831,8 @@ void host_render_views(void) {
 }
 
 void coop_init(void) {
-#ifdef __EMSCRIPTEN__
-    per_player_views = 1;
-#else
     per_player_views = getenv("PORT_COOP_SPLIT") != NULL;
-#endif
+    if (getenv("PORT_NET_SKIP")) test_skip_every = atoi(getenv("PORT_NET_SKIP"));
     coop_balance_on = getenv("PORT_COOP_NO_BALANCE") == NULL;
     orig_control = host_override(CONTROL_FN, control_wrapper);
     orig_hero_action = host_override(HERO_ACTION_FN, hero_action_wrapper);
@@ -644,7 +861,7 @@ void host_player_messages(void) {
     guest_call_this(0x0042E2C0u, q, 0);
 }
 
-// ---------------------------------------------------------------- calls from the web page (host side of co-op)
+// ---------------------------------------------------------------- calls from the web page
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #define COOP_EXPORT EMSCRIPTEN_KEEPALIVE
@@ -653,18 +870,4 @@ void host_player_messages(void) {
 #endif
 uint32_t d3d_backbuffer_size(void);
 
-COOP_EXPORT void coop_net_join(int slot, const char *name) { coop_set_slot(slot, 1, name); }
-COOP_EXPORT void coop_net_leave(int slot) { coop_set_slot(slot, 0, NULL); }
 COOP_EXPORT void coop_net_set_local_name(const char *name) { coop_set_local_name(name); }
-// nx/ny: cursor position over the streamed picture, 0..65535. key/chr: a key pressed since the last message.
-COOP_EXPORT void coop_net_input(int slot, int flags, int nx, int ny, int chr, int key) {
-    if (slot <= 0 || slot >= COOP_MAX_PLAYERS) return;
-    uint32_t sz = d3d_backbuffer_size();
-    int w = sz >> 16 ? (int)(sz >> 16) : 640, h = sz & 0xffff ? (int)(sz & 0xffff) : 480;
-    CoopInput in = slots[slot].in;
-    in.flags = (uint32_t)flags;
-    in.x = (int)((int64_t)nx * w / 65536);
-    in.y = (int)((int64_t)ny * h / 65536);
-    if (key) { in.key = (uint32_t)key; in.chr = (uint32_t)chr; }   // kept until the next frame consumes it
-    slots[slot].in = in;
-}

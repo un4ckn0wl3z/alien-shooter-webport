@@ -1,4 +1,4 @@
-// Shared client helpers for the lobby, the host (game page) and the guest viewer.
+// Shared client helpers for the lobby and the game page (solo, online host or online guest).
 // Research and educational use only.
 (function () {
   'use strict';
@@ -41,20 +41,28 @@
       if (this.ws && this.ws.readyState === 1 && this._authed) this.ws.send(JSON.stringify(msg));
       else this._queue.push(msg);
     },
+    // binary messages (online play input bundles) keep their order with the JSON ones while reconnecting
+    sendBinary(buf) {
+      if (this.ws && this.ws.readyState === 1 && this._authed) this.ws.send(buf);
+      else this._queue.push(buf);
+    },
+    _flush(x) { if (x instanceof Uint8Array || x instanceof ArrayBuffer) this.sendBinary(x); else this.send(x); },
     // Connect and authenticate; reconnects automatically. onReady runs after every successful (re)authentication.
     connect(onReady) {
       this._closed = false;
       const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
       const ws = new WebSocket(proto + location.host + '/ws');
+      ws.binaryType = 'arraybuffer';
       this.ws = ws; this._authed = false;
       ws.onopen = () => ws.send(JSON.stringify({ t: 'auth', token: this.token }));
       ws.onmessage = ev => {
+        if (ev.data instanceof ArrayBuffer) { if (this.handlers.binary) this.handlers.binary(new Uint8Array(ev.data)); return; }
         let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (m.t === 'auth-ok') {
           this._authed = true; this.conn = m.conn; this.username = m.username;
           const q = this._queue; this._queue = [];
           if (onReady) onReady();
-          q.forEach(x => this.send(x));
+          q.forEach(x => this._flush(x));
         }
         const h = this.handlers[m.t];
         if (h) h(m);
@@ -69,7 +77,6 @@
 
   // Input encoding shared by guest and host: flags as understood by the engine's Control() (see src/coop.c).
   Net.INPUT = { LEFT: 0x80, RIGHT: 0x100, UP: 0x400, DOWN: 0x200, FIRE: 0x4000 | 0x21, MOVE: 0x8000 | 0x44 };
-  Net.ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
   Net.COLORS = ['#82e65a', '#5aaaff', '#ffd246', '#ff6e64'];
   window.Net = Net;
 })();

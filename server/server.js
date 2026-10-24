@@ -2,11 +2,13 @@
 //
 //   node server.js [--port 8080] [--db data/lobby.sqlite] [--game ../build_web/out]
 //
-// - Serves the lobby (/), the guest viewer (/guest.html) and the web build (/play/).
+// - Serves the lobby (/) and the web build (/play/), which every player runs.
 // - Accounts in SQLite (node:sqlite): scrypt-hashed passwords, random session tokens, match history.
-// - WebSocket hub at /ws: presence (online players), rooms (server browser, max 4 players, join at any time),
-//   and relaying WebRTC signalling between a room's host and its guests. Game video/audio and inputs travel
-//   peer-to-peer over WebRTC; this server never sees them.
+// - WebSocket hub at /ws: presence (online players), rooms (server browser, max 4 players, join at any time)
+//   and the online play relay. Every player runs the whole game; the host's page sends a boot package (its
+//   save files and language at the moment its game started) and then one small binary input bundle per frame
+//   (src/netplay.c). The server keeps both and relays the bundles to the guests, so a guest who joins later
+//   boots from the same files and replays the log to catch up. Guests' inputs go back to the host.
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
@@ -155,7 +157,10 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/' ) return serveFile(res, WEB_DIR, 'lobby.html');
   if (url.pathname === '/play' ) { res.writeHead(302, { Location: '/play/' + url.search }); return res.end(); }
   if (url.pathname.startsWith('/play/')) return serveFile(res, GAME_DIR, url.pathname.slice(6) || 'index.html');
-  if (['/guest.html', '/lobby.html', '/net.js'].includes(url.pathname)) return serveFile(res, WEB_DIR, url.pathname.slice(1));
+  if (url.pathname === '/guest.html') {   // old guest viewer links: everyone plays in the game page now
+    res.writeHead(302, { Location: '/play/?role=guest&' + url.search.slice(1) }); return res.end();
+  }
+  if (['/lobby.html', '/net.js'].includes(url.pathname)) return serveFile(res, WEB_DIR, url.pathname.slice(1));
   res.writeHead(404); res.end('not found');
 });
 
@@ -183,6 +188,37 @@ function roomList() {
   }));
 }
 function send(c, msg) { if (c && c.ws.readyState === 1) c.ws.send(JSON.stringify(msg)); }
+
+// ---------------------------------------------------------------- online play relay
+// r.boot: the host's boot package (JSON text); r.log: every input bundle since then (Buffers, in order).
+// A guest is "synced" once it has been sent the boot package and the log; from then on it gets bundles live.
+const LOG_CHUNK = 512 * 1024;
+function syncGuest(r, p) {
+  const c = clients.get(p.conn);
+  if (!c || !r.boot || p.synced) return;
+  c.ws.send(r.boot);
+  send(c, { t: 'net-log', frames: r.logFrames });
+  // the log goes out as a few large binary messages; each holds whole bundles back to back
+  let parts = [], size = 0;
+  for (const b of r.log) {
+    parts.push(b); size += b.length;
+    if (size >= LOG_CHUNK) { c.ws.send(Buffer.concat(parts)); parts = []; size = 0; }
+  }
+  if (parts.length) c.ws.send(Buffer.concat(parts));
+  p.synced = true;
+}
+function onBundles(c, data) {
+  const r = c.room && rooms.get(c.room);
+  if (!r || c.role !== 'host' || !r.boot) return;
+  r.log.push(data);
+  r.logBytes += data.length;
+  r.logFrames++;
+  for (const p of r.players.values()) {
+    if (!p.synced) continue;
+    const g = clients.get(p.conn);
+    if (g && g.ws.readyState === 1) g.ws.send(data);
+  }
+}
 function broadcastLobby() {
   const msg = { t: 'lobby', online: onlineUsers(), rooms: roomList() };
   for (const c of clients.values()) if (c.user) send(c, msg);
@@ -219,11 +255,12 @@ function leaveRoom(c) {
   broadcastLobby();
 }
 
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 * 1024 });
 wss.on('connection', ws => {
   const c = { ws, id: nextConn++, user: null, room: null, role: null };
   clients.set(c.id, c);
-  ws.on('message', raw => {
+  ws.on('message', (raw, isBinary) => {
+    if (isBinary) { if (c.user) onBundles(c, Buffer.from(raw)); return; }
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (m.t === 'auth') {
@@ -243,7 +280,7 @@ wss.on('connection', ws => {
         const id = crypto.randomBytes(4).toString('hex');
         const match = Number(q.addMatch.run(name, c.user.id, now()).lastInsertRowid);
         rooms.set(id, { id, name, hostUser: c.user, hostConn: null, max, status: 'starting', players: new Map(),
-                        match, peak: 1, created: now() });
+                        match, peak: 1, created: now(), boot: null, log: [], logBytes: 0, logFrames: 0 });
         send(c, { t: 'created', room: id });
         return broadcastLobby();
       }
@@ -272,14 +309,37 @@ wss.on('connection', ws => {
         q.addMatchPlayer.run(r.match, c.user.id, slot, now());
         c.room = r.id; c.role = 'guest';
         send(c, { t: 'joined', room: r.id, name: r.name, slot, host: r.hostUser.username });
+        // the guest gets the game so far before the host announces it, so the bundle carrying its join
+        // event reaches it live
+        syncGuest(r, r.players.get(slot));
         send(clients.get(r.hostConn), { t: 'guest-join', peer: c.id, slot, name: c.user.username });
         return broadcastLobby();
       }
       case 'leave': leaveRoom(c); return;
-      case 'signal': {     // WebRTC offer/answer/ICE between members of the same room
-        const to = clients.get(Number(m.to));
-        if (!to || !c.room || to.room !== c.room) return;
-        return send(to, { t: 'signal', from: c.id, data: m.data });
+      case 'net-boot': {   // the host's game is starting: a new session (guests from an earlier one restart)
+        const r = c.room && rooms.get(c.room);
+        if (!r || c.role !== 'host') return;
+        r.boot = JSON.stringify({ t: 'net-boot', lang: String(m.lang || 'en'), host: r.hostUser.username, files: m.files || {} });
+        r.log = []; r.logBytes = 0; r.logFrames = 0;
+        for (const p of r.players.values()) {
+          if (p.synced) { send(clients.get(p.conn), { t: 'net-restart' }); p.synced = false; }
+          else syncGuest(r, p);
+        }
+        return;
+      }
+      case 'input': {      // a guest's input, for the host
+        const r = c.room && rooms.get(c.room);
+        if (!r || c.role !== 'guest') return;
+        let slot = 0;
+        for (const [s, p] of r.players) if (p.conn === c.id) slot = s;
+        if (!slot) return;
+        return send(clients.get(r.hostConn), { t: 'gi', slot, f: m.f | 0, x: +m.x || 0, y: +m.y || 0, c: m.c | 0, k: m.k | 0 });
+      }
+      case 'desync': {     // a guest computed a different game state than the host
+        const r = c.room && rooms.get(c.room);
+        if (!r) return;
+        console.log(`room ${r.name}: ${c.user.username} desynced at frame ${m.frame | 0}`);
+        return send(clients.get(r.hostConn), { t: 'desync', name: c.user.username, frame: m.frame | 0 });
       }
       case 'lobby': return send(c, { t: 'lobby', online: onlineUsers(), rooms: roomList() });
     }

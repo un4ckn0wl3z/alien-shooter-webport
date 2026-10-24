@@ -5,16 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Alien Shooter (Web Port)</title>
 <style>
-  :root { --bg: #0b0c0e; --fg: #d6d9de; --muted: #7d838c; --accent: #6fbf3f; --panel: #16181c; }
+  :root { --bg: #0b0c0e; --fg: #d6d9de; --muted: #7d838c; --accent: #6fbf3f; --panel: #16181c; --warn: #e0a040; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
                font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
   canvas { display: block; background: #000; outline: none; image-rendering: auto; }
+  canvas.guest { cursor: crosshair !important; }
   #viewport { overflow: hidden; position: relative; }
   #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
-             justify-content: center; gap: 18px; background: rgba(5, 6, 8, .92); cursor: pointer; }
+             justify-content: center; gap: 18px; background: rgba(5, 6, 8, .92); cursor: pointer; text-align: center; padding: 16px; }
   #overlay h1 { margin: 0; font-size: 28px; letter-spacing: .08em; text-transform: uppercase; }
-  #status { color: var(--muted); min-height: 1.4em; }
+  #status { color: var(--muted); min-height: 1.4em; max-width: 520px; }
   #bar { width: min(360px, 80vw); height: 6px; background: var(--panel); border-radius: 3px; overflow: hidden; }
   #bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
   #langs { display: none; gap: 12px; }
@@ -24,11 +25,12 @@
   #help { color: var(--muted); font-size: 12px; text-align: center; max-width: 520px; }
   #tools { position: fixed; right: 10px; bottom: 10px; display: flex; gap: 6px; opacity: .35; transition: opacity .2s; }
   #tools:hover { opacity: 1; }
-  #tools button { background: var(--panel); color: var(--fg); border: 1px solid #2a2e34; border-radius: 4px;
-                  padding: 5px 10px; cursor: pointer; font-size: 12px; }
+  #tools button, #tools a { background: var(--panel); color: var(--fg); border: 1px solid #2a2e34; border-radius: 4px;
+                            padding: 5px 10px; cursor: pointer; font-size: 12px; text-decoration: none; }
   #coop { display: none; position: fixed; left: 10px; top: 10px; padding: 8px 11px; border-radius: 5px; font-size: 12px;
-          background: rgba(12, 13, 16, .78); border: 1px solid #2a2e34; line-height: 1.6; max-width: 260px; }
+          background: rgba(12, 13, 16, .78); border: 1px solid #2a2e34; line-height: 1.6; max-width: 280px; }
   #coop a { color: var(--accent); }
+  #coop .warn { color: var(--warn); }
   kbd { background: var(--panel); border: 1px solid #2a2e34; border-radius: 3px; padding: 0 4px; }
 </style>
 </head>
@@ -55,23 +57,25 @@
   var barEl = document.querySelector('#bar > div');
   var langsEl = document.getElementById('langs');
   var ready = false;
+
+  // ?room=<id>&role=host|guest: online play (see src/netplay.c). Without them: solo.
+  var params = new URLSearchParams(location.search);
+  var coopRoom = params.get('room'), coopRole = params.get('role');
+  var isGuest = !!coopRoom && coopRole === 'guest' && window.Net && Net.signedIn();
+  var isHost = !!coopRoom && coopRole === 'host' && window.Net && Net.signedIn();
+
   function savedLang() { try { return localStorage.getItem('port_lang') || 'th'; } catch (e) { return 'th'; } }
   document.querySelectorAll('.play').forEach(function (b) {
     if (b.dataset.lang === savedLang()) b.classList.add('preferred');
     b.addEventListener('click', function (e) { e.stopPropagation(); start(b.dataset.lang); });
   });
 
-  // With per-player views (co-op host) the canvas holds a grid of views; the host sees only its own cell (top
-  // left), so the canvas is drawn at grid size inside a viewport that crops to one cell.
   function fit() {
-    var grid = Module.viewGrid || 1;
-    var w = (canvas.width || 640) / grid, h = (canvas.height || 480) / grid;
+    var w = canvas.width || 640, h = canvas.height || 480;
     var s = Math.min(window.innerWidth / w, window.innerHeight / h);
     var vp = document.getElementById('viewport');
-    vp.style.width = Math.floor(w * s) + 'px';
-    vp.style.height = Math.floor(h * s) + 'px';
-    canvas.style.width = Math.floor(w * s * grid) + 'px';
-    canvas.style.height = Math.floor(h * s * grid) + 'px';
+    vp.style.width = canvas.style.width = Math.floor(w * s) + 'px';
+    vp.style.height = canvas.style.height = Math.floor(h * s) + 'px';
   }
   window.addEventListener('resize', fit);
   new MutationObserver(fit).observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
@@ -79,6 +83,7 @@
   var Module = {
     canvas: canvas,
     noInitialRun: true,
+    netGuest: isGuest,             // web/prejs.js: keep /save in memory, filled from the host's files
     print: function (t) { console.log(t); },
     printErr: function (t) { console.warn(t); },
     setStatus: function (t) {
@@ -86,12 +91,12 @@
       if (m) barEl.style.width = (100 * m[1] / m[3]).toFixed(1) + '%';
       statusEl.textContent = t.replace(/\(.*\)/, '').trim() || statusEl.textContent;
     },
-    onViewGrid: function () { fit(); if (window.coopPeers) Object.keys(coopPeers).forEach(function (k) { coopPeers[k].sendView && coopPeers[k].sendView(); }); },
     onRuntimeInitialized: function () {
       barEl.style.width = '100%';
+      ready = true;
+      if (isGuest) { guestRuntimeReady(); return; }
       statusEl.textContent = 'เลือกภาษา / Choose a language';
       langsEl.style.display = 'flex';
-      ready = true;
     },
     onGameExit: function () {
       overlay.style.display = 'flex';
@@ -106,97 +111,215 @@
   };
   // The language is picked once per page load (reload the page to switch).
   function start(lang) {
-    if (!ready) return;
+    if (!ready || isGuest) return;
     ready = false;
     try { localStorage.setItem('port_lang', lang); } catch (e) {}
     overlay.style.display = 'none';
     canvas.focus();
+    if (isHost) { startHosting(lang); return; }
     Module.callMain(['--lang', lang]);
     fit();
-    if (coopRoom && coopRole === 'host') startHosting();
   }
 
-  // ---------------------------------------------------------------- online co-op (host side)
-  // The host's game streams its canvas and audio to each guest over WebRTC; guests send input back on a data
-  // channel, which drives player slots 2-4 in the engine (src/coop.c).
-  var params = new URLSearchParams(location.search);
-  var coopRoom = params.get('room'), coopRole = params.get('role');
-  function startHosting() {
-    if (!window.Net || !Net.signedIn()) return;
-    var panel = document.getElementById('coop');
-    var peers = window.coopPeers = {};   // conn id -> { pc, dc, slot, name, state }
-    var stream = null, audioAdded = false;
-    var netInput = Module.cwrap('coop_net_input', null, ['number', 'number', 'number', 'number', 'number', 'number']);
-    Module.ccall('coop_net_set_local_name', null, ['string'], [Net.username]);
-    function render(title) {
-      var rows = ['<b>' + (title || 'Hosting') + '</b>',
-                  '<span style="color:' + Net.COLORS[0] + '">P1 ' + Net.username + ' (you)</span>'];
-      Object.keys(peers).forEach(function (k) {
-        var p = peers[k];
-        rows.push('<span style="color:' + Net.COLORS[p.slot] + '">P' + (p.slot + 1) + ' ' + p.name + '</span> · ' + p.state);
-      });
-      panel.innerHTML = rows.join('<br>') + '<br><a href="/" target="_blank">Lobby</a>';
-      panel.style.display = 'block';
-    }
-    function mediaStream() {
-      if (!stream) stream = canvas.captureStream(60);
-      if (!audioAdded) {
-        try {
-          var S = Module.SDL2, ctx = S && S.audioContext, node = S && S.audio && S.audio.scriptProcessorNode;
-          if (ctx && node) {
-            var dest = ctx.createMediaStreamDestination();
-            node.connect(dest);
-            dest.stream.getAudioTracks().forEach(function (t) { stream.addTrack(t); });
-            audioAdded = true;
-          }
-        } catch (e) { console.warn('co-op: no audio for guests', e); }
-      }
-      return stream;
-    }
-    function drop(conn) {
-      var p = peers[conn];
-      if (!p) return;
-      Module.ccall('coop_net_leave', null, ['number'], [p.slot]);
-      try { p.pc.close(); } catch (e) {}
-      delete peers[conn];
-      render();
-    }
-    Net.on('hosting', function (m) { render('Hosting ' + m.name); })
-       .on('guest-join', async function (m) {
-         drop(m.peer);
-         var pc = new RTCPeerConnection({ iceServers: Net.ICE });
-         var p = peers[m.peer] = { pc: pc, dc: null, slot: m.slot, name: m.name, state: 'connecting' };
-         render();
-         mediaStream().getTracks().forEach(function (t) { pc.addTrack(t, stream); });
-         var dc = p.dc = pc.createDataChannel('input', { ordered: false, maxRetransmits: 0 });
-         dc.onopen = function () { dc.send(JSON.stringify({ view: { grid: Module.viewGrid || 1, cell: p.slot } })); };
-         p.sendView = function () { if (dc.readyState === 'open') dc.send(JSON.stringify({ view: { grid: Module.viewGrid || 1, cell: p.slot } })); };
-         dc.onmessage = function (e) {
-           var d; try { d = JSON.parse(e.data); } catch (err) { return; }
-           netInput(p.slot, d.f | 0, d.x | 0, d.y | 0, d.c | 0, d.k | 0);
-         };
-         pc.onicecandidate = function (e) { if (e.candidate) Net.send({ t: 'signal', to: m.peer, data: { ice: e.candidate } }); };
-         pc.onconnectionstatechange = function () {
-           p.state = pc.connectionState;
-           if (pc.connectionState === 'connected') Module.ccall('coop_net_join', null, ['number', 'string'], [p.slot, p.name]);
-           if (pc.connectionState === 'failed' || pc.connectionState === 'closed') drop(m.peer); else render();
-         };
-         var offer = await pc.createOffer();
-         await pc.setLocalDescription(offer);
-         Net.send({ t: 'signal', to: m.peer, data: { offer: pc.localDescription } });
-       })
-       .on('guest-leave', function (m) { drop(m.peer); })
-       .on('signal', async function (m) {
-         var p = peers[m.from];
-         if (!p) return;
-         if (m.data.answer) await p.pc.setRemoteDescription(m.data.answer);
-         else if (m.data.ice) { try { await p.pc.addIceCandidate(m.data.ice); } catch (e) {} }
-       })
-       .on('error', function (m) { render('Co-op: ' + m.msg); })
-       .on('disconnected', function () { render('Lobby connection lost, reconnecting…'); });
-    Net.connect(function () { Net.send({ t: 'host', room: coopRoom }); });
+  // ---------------------------------------------------------------- online play: shared
+  var panel = document.getElementById('coop');
+  var players = {};                 // slot -> { name, state }
+  var notes = [];
+  function renderPanel(title) {
+    var rows = ['<b>' + (title || panel.dataset.title || 'Online') + '</b>'];
+    Object.keys(players).sort().forEach(function (s) {
+      var p = players[s];
+      rows.push('<span style="color:' + Net.COLORS[s] + '">P' + (+s + 1) + ' ' + p.name + '</span>' + (p.state ? ' · ' + p.state : ''));
+    });
+    notes.forEach(function (n) { rows.push('<span class="warn">' + n + '</span>'); });
+    panel.innerHTML = rows.join('<br>') + '<br><a href="/" target="_blank">Lobby</a>';
+    panel.style.display = 'block';
   }
-  overlay.addEventListener('click', function () { start(savedLang()); });
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  // Background tabs get no animation frames, which would freeze an online game for every player. When frames
+  // stop arriving, a worker's timer (not throttled like the page's own timers) keeps the game going.
+  function keepRunningInBackground() {
+    var lastFrame = performance.now();
+    (function watch() { lastFrame = performance.now(); requestAnimationFrame(watch); })();
+    var src = 'setInterval(function () { postMessage(0); }, 1000 / 60);';
+    var w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    w.onmessage = function () { if (performance.now() - lastFrame > 100) Module.ccall('port_background_tick', null, [], []); };
+  }
+
+  // ---------------------------------------------------------------- online play: host
+  // The host plays normally. Right before its game starts, its save files and language go to the server as the
+  // boot package; then every frame's input bundle (made by src/netplay.c) is sent as a binary message.
+  function readSaveFiles() {
+    var files = {};
+    (function walk(dir) {
+      FS.readdir(dir).forEach(function (name) {
+        if (name === '.' || name === '..') return;
+        var p = dir + '/' + name, st = FS.stat(p);
+        if (FS.isDir(st.mode)) return walk(p);
+        var data = FS.readFile(p), bin = '';
+        for (var i = 0; i < data.length; i += 0x8000) bin += String.fromCharCode.apply(null, data.subarray(i, i + 0x8000));
+        files[p.slice('/save/'.length)] = btoa(bin);
+      });
+    })('/save');
+    return files;
+  }
+  function startHosting(lang) {
+    var started = false;
+    var hostInput = Module.cwrap('net_host_input', null, ['number', 'number', 'number', 'number', 'number', 'number']);
+    players[0] = { name: Net.username + ' (you)', state: '' };
+    panel.dataset.title = 'Hosting';
+    renderPanel();
+    Net.on('hosting', function (m) { panel.dataset.title = 'Hosting ' + esc(m.name); renderPanel(); })
+       .on('guest-join', function (m) {
+         Module.ccall('net_host_join', null, ['number', 'string'], [m.slot, m.name]);
+         players[m.slot] = { name: esc(m.name), state: 'joining' };
+         renderPanel();
+       })
+       .on('guest-leave', function (m) {
+         Module.ccall('net_host_leave', null, ['number'], [m.slot]);
+         delete players[m.slot];
+         renderPanel();
+       })
+       .on('gi', function (m) {
+         hostInput(m.slot, m.f, m.x, m.y, m.c, m.k);
+         if (players[m.slot] && players[m.slot].state) { players[m.slot].state = ''; renderPanel(); }
+       })
+       .on('desync', function (m) { notes.push(esc(m.name) + ' went out of sync at frame ' + m.frame); renderPanel(); })
+       .on('error', function (m) { notes.push('Online: ' + esc(m.msg)); renderPanel(); })
+       .on('disconnected', function () { panel.dataset.title = 'Lobby connection lost, reconnecting…'; renderPanel(); });
+    Net.connect(function () {
+      Net.send({ t: 'host', room: coopRoom });
+      if (started) return;
+      started = true;
+      Module.netOnBundle = function (bytes) { Net.sendBinary(bytes); };
+      Module.ccall('net_configure', null, ['number', 'number'], [1, 0]);
+      Module.ccall('coop_net_set_local_name', null, ['string'], [Net.username]);
+      Net.send({ t: 'net-boot', lang: lang, files: readSaveFiles() });
+      Module.callMain(['--lang', lang]);
+      keepRunningInBackground();
+      fit();
+    });
+  }
+
+  // ---------------------------------------------------------------- online play: guest
+  // The guest runs the same game from the host's boot package and the host's input bundles. It sends its own
+  // input (movement, buttons, cursor, key presses) to the host, which puts it into the next bundle.
+  var guest = { slot: 0, boot: null, started: false, pending: [], total: 0, behind: 0 };
+  function guestRuntimeReady() { statusEl.textContent = 'Joining the game…'; maybeStartGuest(); }
+  function pushBundles(bytes) {
+    if (!guest.started) { guest.pending.push(bytes); return; }   // kept in order until the game starts
+    Module.ccall('net_push_bundles', null, ['array', 'number'], [bytes, bytes.length]);
+  }
+  function writeBootFiles(files) {
+    Object.keys(files).forEach(function (rel) {
+      var p = '/save/' + rel, dir = p.slice(0, p.lastIndexOf('/'));
+      try { FS.mkdirTree(dir); } catch (e) {}
+      var bin = atob(files[rel]), data = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
+      FS.writeFile(p, data);
+    });
+  }
+  function maybeStartGuest() {
+    if (guest.started || !ready || !guest.boot) return;
+    guest.started = true;
+    writeBootFiles(guest.boot.files);
+    guest.pending.forEach(function (b) { Module.ccall('net_push_bundles', null, ['array', 'number'], [b, b.length]); });
+    guest.pending = [];
+    Module.ccall('net_configure', null, ['number', 'number'], [2, guest.slot]);
+    Module.ccall('coop_net_set_local_name', null, ['string'], [guest.boot.host]);
+    Module.callMain(['--lang', guest.boot.lang]);
+    keepRunningInBackground();
+    canvas.classList.add('guest');
+    canvas.focus();
+    fit();
+  }
+  Module.onNetStatus = function (queued, frame) {
+    guest.behind = queued;
+    if (queued > 30) {
+      overlay.style.display = 'flex';
+      langsEl.style.display = 'none';
+      var total = frame + queued;
+      barEl.style.width = (100 * frame / Math.max(1, total)).toFixed(1) + '%';
+      statusEl.textContent = 'Catching up with the game… ' + Math.floor(100 * frame / Math.max(1, total)) + '%';
+    } else if (overlay.style.display !== 'none' && guest.started) {
+      overlay.style.display = 'none';
+      canvas.focus();
+    }
+  };
+  Module.onNetDesync = function (frame) {
+    notes.push('Out of sync with the host at frame ' + frame + '. Reload to rejoin.');
+    renderPanel();
+    Net.send({ t: 'desync', frame: frame });
+  };
+  Module.netSendInput = function (f, x, y, c, k) { Net.send({ t: 'input', f: f, x: x, y: y, c: c, k: k }); };
+
+  // this player's input: movement keys and mouse buttons as engine flags, the cursor over the game picture
+  var keys = new Set(), buttons = 0, mx = 320, my = 240, pendingKey = 0, pendingChr = 0;
+  var KEYMAP = { KeyA: Net.INPUT.LEFT, ArrowLeft: Net.INPUT.LEFT, KeyD: Net.INPUT.RIGHT, ArrowRight: Net.INPUT.RIGHT,
+                 KeyW: Net.INPUT.UP, ArrowUp: Net.INPUT.UP, KeyS: Net.INPUT.DOWN, ArrowDown: Net.INPUT.DOWN };
+  function guestFlags() {
+    var f = 0;
+    keys.forEach(function (k) { f |= KEYMAP[k] || 0; });
+    if (buttons & 1) f |= Net.INPUT.FIRE;
+    if (buttons & 2) f |= Net.INPUT.MOVE;
+    return f;
+  }
+  function vk(e) {
+    if (/^Digit\d$/.test(e.code)) return 48 + Number(e.code[5]);
+    if (/^Key[A-Z]$/.test(e.code)) return e.code.charCodeAt(3);
+    return { Space: 32, Enter: 13, Escape: 27, Tab: 9 }[e.code] || 0;
+  }
+  function startGuest() {
+    if (!isGuest) return;
+    overlay.style.display = 'flex';
+    langsEl.style.display = 'none';
+    statusEl.textContent = 'Loading the game…';
+    window.addEventListener('keydown', function (e) {
+      keys.add(e.code);
+      if (!e.repeat) { pendingKey = vk(e); pendingChr = e.key.length === 1 ? e.key.charCodeAt(0) & 0xff : pendingKey; }
+    });
+    window.addEventListener('keyup', function (e) { keys.delete(e.code); });
+    window.addEventListener('blur', function () { keys.clear(); buttons = 0; });
+    canvas.addEventListener('mousemove', function (e) {
+      var r = canvas.getBoundingClientRect();
+      mx = Math.max(0, Math.min(639, (e.clientX - r.left) * 640 / r.width));
+      my = Math.max(0, Math.min(479, (e.clientY - r.top) * 480 / r.height));
+    });
+    canvas.addEventListener('mousedown', function (e) { buttons |= e.button === 2 ? 2 : 1; });
+    window.addEventListener('mouseup', function (e) { buttons &= e.button === 2 ? ~2 : ~1; });
+    setInterval(function () {
+      if (!guest.started || guest.behind > 30) return;
+      Module.ccall('net_guest_input', null, ['number', 'number', 'number', 'number', 'number'],
+                   [guestFlags(), Math.round(mx), Math.round(my), pendingChr, pendingKey]);
+      pendingKey = pendingChr = 0;
+    }, 1000 / 60);
+
+    Net.on('joined', function (m) {
+         guest.slot = m.slot;
+         players[0] = { name: esc(m.host), state: 'host' };
+         players[m.slot] = { name: esc(Net.username) + ' (you)', state: '' };
+         panel.dataset.title = esc(m.name);
+         renderPanel();
+         statusEl.textContent = 'Waiting for ' + m.host + "'s game to start…";
+       })
+       .on('net-boot', function (m) { guest.boot = m; statusEl.textContent = 'Starting…'; maybeStartGuest(); })
+       .on('net-log', function (m) { guest.total = m.frames; })
+       .on('binary', pushBundles)
+       .on('net-restart', function () { location.reload(); })
+       .on('room-closed', function (m) { notes.push(esc(m.reason) + '. The game has ended.'); renderPanel(); })
+       .on('error', function (m) { overlay.style.display = 'flex'; statusEl.textContent = m.msg; })
+       .on('auth-failed', function () { location.href = '/'; })
+       .on('disconnected', function () { notes.push('Lost the connection to the lobby.'); renderPanel(); });
+    // a guest that lost the connection mid-game has missed input, so it starts over (and catches up again)
+    Net.connect(function () { if (guest.started) location.reload(); else Net.send({ t: 'join', room: coopRoom }); });
+  }
+  if (isGuest) {
+    document.getElementById('help').textContent = 'Online game: you play in your own browser; only input is exchanged with the host.';
+    startGuest();
+  } else {
+    overlay.addEventListener('click', function () { start(savedLang()); });
+  }
   document.getElementById('fs').addEventListener('click', function () {
     (document.getElementById('stage').requestFullscreen || function () {}).call(document.getElementById('stage'));
   });

@@ -131,34 +131,49 @@ the choice is remembered), or natively from the picker shown on first start; `--
 
 ## Online co-op (up to 4 players)
 
-The original game is single-player. This port adds online co-op for the web build:
+The original game is single-player. This port adds online co-op for the web build. Every player runs the whole
+game in their own browser at full quality; only the players' input travels between them (lockstep).
 
 - **In the engine** (`src/coop.c`). The engine already keeps four player objects, each with a hero ("flagman")
   and a `Control(input*)` method that it calls every frame. Guests get their own hero, spawned next to the host's,
   and their own input state fed into that call. Each hero gets a coloured label and a health bar. Guest heroes
   respawn about 3 s after dying. Enemy health scales with the number of players: ×1.75, ×2.5 and ×3.25 for 2, 3
   and 4 players.
-- **Per-player cameras.** With guests present, the frame is rendered once per player. For each guest the camera
-  (and the HUD, which the engine moves with it) is centred on that guest's hero, and the engine's local-player
-  index is switched to them for that pass. The views are composed into a 2×2 grid: the host page shows only the
-  host's cell, and each guest crops theirs from the stream. Guest cursors are converted with their own camera.
-  This costs roughly one render per extra player: about 13 ms per frame in the browser with two players.
-  A dead guest's view stays where they fell until they respawn.
-- **Per-player HUD and weapons.** In a guest's view, the status bar's personal parts (health, weapon column,
-  ammo, armour) are hidden for that pass. The guest's own health, current weapon, ammo and owned weapon keys
-  are drawn instead, or a respawn countdown while they are dead. The top bar (score, lives, items) is shared by
-  the team and stays. Weapon names come from the game's `strings.ini` in the chosen language.
+- **Aliens hunt every player.** The engine's target search only ever looks at player 1's hero for the aliens.
+  With guests present the port runs it once per player and keeps the nearest target, so aliens attack whoever
+  is closest, guests included.
+- **Lockstep** (`src/netplay.c`). The engine is deterministic given its input; it even ships a demo recorder
+  that stores only the game time and the input. So the host plays normally and, after each frame's message pump,
+  packs that frame's input into a small bundle: the host's own input block, each guest's latest input (cursor in
+  world coordinates, key presses) and any join/leave events. Bundles go to the server, which relays them to the
+  guests and keeps a log. A guest simulates frame N only once it has bundle N, overwriting its own input with the
+  host's, so every client computes the same game. A guest who joins later boots from the host's starting save
+  files and replays the log at full speed, without drawing, until it catches up.
+- **What keeps the clients identical.**
+  - `timeGetTime()` and the calendar time follow the frame number. The engine seeds `rand()` from the clock at
+    each map load.
+  - Sound buffer positions and status, as the game sees them, advance with the game clock instead of the audio
+    device.
+  - The game no longer pauses on focus loss.
+  - Drawing feeds back into the game: the engine's software depth buffer and effects updated while drawn. So
+    every client runs the host's view through the engine (a guest without showing it). A guest then draws its own
+    camera in a pass whose guest memory writes are undone afterwards (page-level copy-on-write).
+  - Every 60th frame the host puts a checksum of the game state into the bundle; a guest that computes a
+    different value reports a desync.
+- **Own camera and HUD.** Each client draws its own player's camera. In a guest's view the status bar's personal
+  parts (health, weapon column, ammo, armour) are hidden and the guest's own health, current weapon, ammo and
+  owned weapon keys are drawn instead, or a respawn countdown while they are dead. The top bar (score, lives,
+  items) is shared by the team. Weapon names come from the game's `strings.ini` in the chosen language.
   The engine stores the "current weapon" in the hero type, which all four heroes share, so on its own only one
   player could switch weapons and ammo pickups could land in the wrong slot. The port points it at each hero's
   own weapon whenever the engine acts for that hero (its `Control` call and its `Action` method), then restores
   the host's.
-- **Networking.** The host runs the game in the browser and streams its canvas and game audio to each guest with
-  WebRTC. Guests send keyboard and mouse input back on a data channel. Guests can join at any time, including
-  mid-level, and don't need to load the game data.
 - **Server** (`server/server.js`, Node 22.13 or later, SQLite via `node:sqlite`).
   - Accounts: scrypt-hashed passwords, session tokens, match history.
-  - Lobby: online players, a server browser of running games (max 4 players), and relaying of WebRTC signalling.
-  - Hosting: it also serves the lobby (`/`), the guest viewer (`/guest.html`) and the web build (`/play/`).
+  - Lobby: online players and a server browser of running games (max 4 players).
+  - Relay: each room's boot package and input log, relayed to guests over WebSocket. All traffic goes through
+    the server, so NAT and firewalls don't matter. Bandwidth is about 5 KB/s per player.
+  - Hosting: it also serves the lobby (`/`) and the web build (`/play/`), which every player runs.
 
 ```bash
 cd server && npm install
@@ -169,32 +184,38 @@ Open http://localhost:8080, register, then either **Create and play** (you host)
 browser. **Play solo** opens the normal single-player game. The database is `server/data/lobby.sqlite`.
 
 Limits:
-- Connections are peer-to-peer using public STUN only, with no TURN relay. Players behind strict NAT or
-  firewalls may fail to connect; LAN and most home connections work.
-- The host's tab must stay in the foreground, because background tabs stop rendering frames.
+- Everyone plays the host's language, from the host's save files (a guest's own saves are untouched).
+- A guest sees its own actions after one round trip to the host (the host is authoritative for input order).
+- A late joiner replays the whole session so far; that takes longer the longer the session has run.
+- Background tabs get no animation frames, so an online game runs from a worker timer while its tab is in the
+  background. Browsers may still slow such a tab down.
 - The script logic still treats the host as the main player. Game over, the shop and saves follow the host.
   Each guest hero starts every life with the pistol only; the shop and the inventory carried between levels
   are the host's. Score and lives in the top bar are shared.
-- When the host dies, the game's own "nuke" death effect can also kill guests standing nearby. They respawn when
-  the host is reborn.
+- When the host dies, the game's own "nuke" death effect can also kill guests standing nearby.
 
-Tested natively with bot guests:
-- level transitions (guests drop out with the old map and respawn in the next level, enemies rescaled);
-- host death and rebirth, guest death and respawn (including guests dying while the host is down);
-- game over with no lives left;
-- a 10-minute session with 3 bots: no crash, steady guest heap.
-
-In the browser, the lobby, hosting, joining mid-level, hero spawning and the per-player grid were checked. The
-browser pane used during development could only show one tab at a time, so a host and a guest never ran side by
-side there.
+Tested:
+- natively, the same session run several ways produces identical game states at every checkpoint (unit
+  positions and flags, RNG, game clock, heap use): twice in a row, drawing another player's camera, and
+  skipping drawing on every third frame;
+- natively, a recorded host session with three bot guests replayed as a guest (players 2-4, each drawing its
+  own view): zero desyncs over 3,100 frames;
+- in the browser (two tabs, host and guest on different origins): hosting, joining mid-level, catching up,
+  the guest's hero and input round trip, the guest's own camera and HUD, the host running in a background tab,
+  no desync reported;
+- natively with bot guests: level transitions, host death and rebirth, guest death and respawn, game over,
+  a 10-minute session (from before the lockstep change).
 
 Native test switches:
 - `PORT_COOP_TEST=<frame>,<n>` adds `n` bot players after that frame.
-- `PORT_COOP_SPLIT=1` shows the per-player grid in the native window.
-- `PORT_COOP_NETTEST=<frame>` drives one guest through the web host's input path.
+- `PORT_COOP_SPLIT=1` shows all players' views in a 2×2 grid in the native window.
+- `PORT_NET_TEST=1` runs with the online clock and logs a state checksum every 60 frames;
+  `PORT_NET_RECORD=file` also writes the input bundles, `PORT_NET_VIEW=<slot>` draws that player's view,
+  `PORT_NET_SKIP=<n>` skips drawing every n-th frame.
+- `PORT_NET_REPLAY=file PORT_NET_VIEW=<slot>` runs as that guest from recorded bundles and reports desyncs.
 - `PORT_TEST_SCRIPT="frame:cmd:args;…"` scripts events (`tp:P:x,y`, `kill:P`, `join:S`, `leave:S`,
-  `give:P:slot` gives a weapon with ammo, `gkey:S:char` presses a key for guest S, `weapons` logs each hero's
-  weapon, items and ammo).
+  `give:P:slot` gives a weapon with ammo, `gkey:S:char` presses a key for guest S, `spawn:P:nvid` creates a
+  monster next to player P, `weapons`, `enemies`, `units` and `time` log state).
 - `PORT_TEST_WATCH=a,b` logs the input state for frames a–b.
 
 ## Debugging aids
