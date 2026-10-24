@@ -23,7 +23,13 @@ typedef struct {
     uint32_t vclock;
     float vol, panl, panr;
     int32_t vol_db, pan_db;
+    int ovr;                 // online: this player's own volume and pan for the output (the game never sees it)
+    float ovol, opanl, opanr;
 } SBuf;
+// online: sounds only this player hears (from their own camera), mixed from a buffer's data; the game never
+// sees these
+typedef struct { int active; uint32_t data, size; int channels, bits, freq; double pos; float gl, gr; } Voice;
+static Voice voices[64];
 
 static SBuf bufs[MAXBUF];
 static uint32_t vt_ds, vt_buf, g_ds;
@@ -82,7 +88,8 @@ static void SDLCALL audio_cb(void *ud, Uint8 *stream, int len) {
         if (!frames) continue;
         double step = (double)b->freq / MIX_RATE;
         float mute = net_skip_render ? 0.0f : 1.0f;   // silent while an online guest catches up
-        float gl = b->vol * b->panl * mute, gr = b->vol * b->panr * mute;
+        float gl = (b->ovr ? b->ovol * b->opanl : b->vol * b->panl) * mute;
+        float gr = (b->ovr ? b->ovol * b->opanr : b->vol * b->panr) * mute;
         double pos = b->pos;
         for (int s = 0; s < n; s++) {
             uint32_t f0 = (uint32_t)pos;
@@ -100,6 +107,23 @@ static void SDLCALL audio_cb(void *ud, Uint8 *stream, int len) {
             pos += step;
         }
         b->pos = pos;
+    }
+    for (int i = 0; i < 64; i++) {
+        Voice *v = &voices[i];
+        if (!v->active || net_skip_render) { v->active = 0; continue; }
+        SBuf tmp; tmp.data = v->data; tmp.channels = v->channels; tmp.bits = v->bits;
+        uint32_t frames = v->size / (uint32_t)(v->channels * v->bits / 8);
+        double step = (double)v->freq / MIX_RATE, pos = v->pos;
+        for (int s = 0; s < n; s++) {
+            uint32_t f0 = (uint32_t)pos;
+            if (f0 >= frames) { v->active = 0; break; }
+            uint32_t f1 = f0 + 1 < frames ? f0 + 1 : f0;
+            float t = (float)(pos - f0);
+            acc[s * 2] += (sample_at(&tmp, f0, 0) * (1 - t) + sample_at(&tmp, f1, 0) * t) * v->gl;
+            acc[s * 2 + 1] += (sample_at(&tmp, f0, 1) * (1 - t) + sample_at(&tmp, f1, 1) * t) * v->gr;
+            pos += step;
+        }
+        v->pos = pos;
     }
     int16_t *out = (int16_t *)stream;
     for (int s = 0; s < n * 2; s++) {
@@ -127,6 +151,36 @@ void audio_init(void) {
 }
 void audio_shutdown(void) { if (dev) { SDL_CloseAudioDevice(dev); dev = 0; } }
 
+static void volpan(int32_t vol_db, int32_t pan_db, float *vol, float *l, float *r) {
+    *vol = vol_db <= -10000 ? 0.0f : powf(10.0f, vol_db / 2000.0f);
+    *l = 1; *r = 1;
+    if (pan_db > 0) *l = powf(10.0f, -pan_db / 2000.0f);
+    else if (pan_db < 0) *r = powf(10.0f, pan_db / 2000.0f);
+}
+// online (coop.c): the volume and pan this player hears a buffer at, or the game's own again (on = 0)
+void dsound_output_override(uint32_t g, int on, int32_t vol_db, int32_t pan_db) {
+    SBuf *b = g >= 0x10000u && g < GUEST_SIZE - 8 ? getb(g) : NULL;
+    if (!b) return;
+    float v, l, r;
+    volpan(vol_db, pan_db, &v, &l, &r);
+    lock_audio(); b->ovr = on; b->ovol = v; b->opanl = l; b->opanr = r; unlock_audio();
+}
+// online (coop.c): play buffer g's sound once for this player only; returns 0 if g isn't a sound buffer
+int dsound_play_own(uint32_t g, int32_t vol_db, int32_t pan_db) {
+    SBuf *b = g >= 0x10000u && g < GUEST_SIZE - 8 ? getb(g) : NULL;
+    if (!b || !b->size || b->primary) return 0;
+    for (int i = 0; i < 64; i++) if (!voices[i].active) {
+        Voice *v = &voices[i];
+        float vol, l, r;
+        volpan(vol_db, pan_db, &vol, &l, &r);
+        lock_audio();
+        v->data = b->data; v->size = b->size; v->channels = b->channels; v->bits = b->bits; v->freq = b->freq;
+        v->pos = 0; v->gl = vol * l; v->gr = vol * r; v->active = 1;
+        unlock_audio();
+        return 1;
+    }
+    return 0;
+}
 static void apply_volpan(SBuf *b) {
     b->vol = b->vol_db <= -10000 ? 0.0f : powf(10.0f, b->vol_db / 2000.0f);
     float l = 1, r = 1;
@@ -135,12 +189,19 @@ static void apply_volpan(SBuf *b) {
     b->panl = l; b->panr = r;
 }
 
+// Each buffer slot keeps one guest COM object for good, from memory outside the game's heap: the engine
+// duplicates and releases a buffer for every sound it plays, and online the sounds a client plays depend on
+// its own camera, so allocating these from the game's heap would make the heap (and so the game) differ
+// between clients.
+static uint32_t buf_obj[MAXBUF];
 static uint32_t new_buf(void) {
     for (int i = 0; i < MAXBUF; i++) if (!bufs[i].used) {
         memset(&bufs[i], 0, sizeof bufs[i]);
         bufs[i].used = 1; bufs[i].ref = 1;
         bufs[i].vol = bufs[i].panl = bufs[i].panr = 1;
-        uint32_t g = com_new(vt_buf, 16);
+        uint32_t g = buf_obj[i];
+        (COW(g, 16), memset(G + g, 0, 16));
+        W32(g, vt_buf);
         W32(g + 4, (uint32_t)i);
         bufs[i].g = g;
         return (uint32_t)i;
@@ -208,10 +269,8 @@ static void sb_Release(void) {
         lock_audio();
         b->playing = 0;
         if (b->shared && --(*b->shared) == 0) { heap_free(b->data); free(b->shared); }
-        uint32_t g = b->g;
         b->used = 0;
         unlock_audio();
-        heap_free(g);
         r = 0;
     }
     SRET(r, 1);
@@ -327,6 +386,7 @@ void shim_DirectSoundCreate8(void) {
                          sb_ok2, sb_SetVolume, sb_SetPan, sb_SetFrequency, sb_Stop, sb_Unlock, sb_ok1, sb_ok4, sb_ok4, sb_ok5 };
         vt_buf = com_vtable(24, sb, "IDirectSoundBuffer8");
         g_ds = com_new(vt_ds, 16);
+        for (int i = 0; i < MAXBUF; i++) buf_obj[i] = guest_static_alloc(16);   // all at once, in order
     }
     audio_init();
     W32(ARG(1), g_ds);

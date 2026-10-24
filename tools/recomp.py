@@ -53,7 +53,10 @@ HOOKS = {0x405003: ('host_tact_loop', 0x405012),
 # reachable from the host function as f_<address>), so the host function can call it.
 WRAPS = {0x444a80: 'host_find_target',   # online co-op: aliens pick a target among all players (src/coop.c)
          0x40f430: 'host_call_script',   # co-op: a world object's script sees the player nearest to it ...
-         0x40e620: 'host_get_flagman'}   # ... as Flagman(0), so guests open doors and pick up items too
+         0x40e620: 'host_get_flagman',   # ... as Flagman(0), so guests open doors and pick up items too
+         0x41d5b0: 'host_play_sound_at',   # online: a world sound's volume and pan from this player's camera,
+         0x41d770: 'host_play_sound_queue',  # mixed at that volume and pan when the queue is played
+         0x41e560: 'host_play_channel'}      # (the engine itself plays on unchanged: src/coop.c)
 HLE = {}
 for f in D['funcs']:
     if f['name'] in HLE_BY_NAME:

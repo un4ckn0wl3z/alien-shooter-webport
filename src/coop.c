@@ -811,6 +811,81 @@ void host_get_flagman(void) {        // __thiscall(app; index), pops 4 bytes
     f_40e620();
 }
 
+// ---------------------------------------------------------------- sounds heard from your own camera
+// A sound placed in the world (a shot, an explosion, a door) gets its volume and stereo pan from its offset to
+// the camera centre (0x41D5B0, sound->PlayAt(sfx, dx, dy)); sounds more than ~1500 px away are left out. While
+// the game updates, the camera is the host's on every client, so a guest heard the host's surroundings.
+// The engine's sound handling feeds back into the game (PlayAt returns a queue slot that units keep, and which
+// channel a sound gets depends on its volume and pan), so on a guest's client it runs unchanged and only what
+// comes out of the speakers changes: each sound request is worked out again from the guest's camera, and when
+// the engine plays it (0x41E560, channel->Play(pan, volume)) the DirectSound shim mixes that buffer at the
+// guest's volume and pan instead (the game still reads its own values). A sound the engine left out because
+// the host was too far away is played by the shim on its own, where the game never sees it.
+#define SND_DISABLED  1000            // sound manager: nonzero = no sound
+#define SND_TABLE     8               // the sfx table (72 bytes per sfx; +36 its buffer, byte +32 = 100: never attenuated)
+#define SND_COUNT     4
+#define SND_QUEUE     12              // 32 requests of 16 bytes: sfx (< 0 = free) +0, pan +8, volume +12
+#define SND_MASTER    1028            // volume setting; the requests carry 32 * (setting - 100) hundredths of dB
+void dsound_output_override(uint32_t g, int on, int32_t vol_db, int32_t pan_db);   // dsound.c
+int dsound_play_own(uint32_t g, int32_t vol_db, int32_t pan_db);
+// this frame's requests: the engine's (sfx, pan, volume) and this player's; extra = only this player hears it
+static struct { int32_t sfx, epan, evol, pan, vol; int want, extra, used; } snd_req[64];
+static int n_snd_req, snd_playing_queue;
+void f_41d5b0(void);
+void host_play_sound_at(void) {      // __thiscall(sound; sfx, float dx, float dy), pops 12 bytes
+    int own = net_mode != NET_OFF ? net_view_slot() : 0;
+    uint32_t snd = R.ecx, app = app_obj();
+    if (own <= 0 || own >= COOP_MAX_PLAYERS || !slots[own].has_cam || !app || !snd || R32(snd + SND_DISABLED)) { f_41d5b0(); return; }
+    int32_t sfx = (int32_t)R32(R.esp + 4);
+    float dx = (float)F32(R.esp + 8), dy = (float)F32(R.esp + 12);
+    uint32_t before[32][4];
+    for (int k = 0; k < 32; k++) for (int j = 0; j < 4; j++) before[k][j] = R32(snd + SND_QUEUE + 16 * k + 4 * j);
+    f_41d5b0();
+    uint32_t tab = R32(snd + SND_TABLE);
+    if (!tab || sfx < 0 || sfx > (int32_t)R32(snd + SND_COUNT) || !R32(tab + 72 * (uint32_t)sfx + 36) || n_snd_req >= 64) return;
+    // the engine's sum (0x41D5B0, 0x41D600) from this player's camera (top-left, like the host's at app +80/+84)
+    float lx = dx + (float)F32(app + 80) - slots[own].camx, ly = dy + (float)F32(app + 84) - slots[own].camy;
+    int32_t ix = (int32_t)lx, iy = (int32_t)ly, ax = ix < 0 ? -ix : ix, ay = iy < 0 ? -iy : iy;
+    int32_t base = 32 * ((int32_t)R32(snd + SND_MASTER) - 100);
+    int32_t vol = base + (-2 * ax < -2 * ay ? -2 * ax : -2 * ay), pan = 4 * ix;
+    if (pan > 10000) pan = 10000;
+    if (pan < -10000) pan = -10000;
+    int want = vol >= -3000;
+    if (G[tab + 72 * (uint32_t)sfx + 32] == 100) vol = base;
+    int changed = -1;
+    for (int k = 0; k < 32 && changed < 0; k++)
+        for (int j = 0; j < 4; j++) if (R32(snd + SND_QUEUE + 16 * k + 4 * j) != before[k][j]) { changed = k; break; }
+    if (changed < 0 && !want) return;
+    uint32_t q = snd + SND_QUEUE + 16 * (uint32_t)(changed < 0 ? 0 : changed);
+    snd_req[n_snd_req].sfx = sfx; snd_req[n_snd_req].pan = pan; snd_req[n_snd_req].vol = vol; snd_req[n_snd_req].want = want;
+    snd_req[n_snd_req].extra = changed < 0; snd_req[n_snd_req].used = 0;
+    snd_req[n_snd_req].epan = changed < 0 ? 0 : (int32_t)R32(q + 8); snd_req[n_snd_req].evol = changed < 0 ? 0 : (int32_t)R32(q + 12);
+    n_snd_req++;
+}
+void f_41e560(void);
+void host_play_channel(void) {       // __thiscall(channel; pan, volume), pops 8 bytes
+    uint32_t ch = R.ecx;
+    int32_t pan = (int32_t)R32(R.esp + 4), vol = (int32_t)R32(R.esp + 8), sfx = (int32_t)R32(ch + 12);
+    f_41e560();
+    if (net_mode == NET_OFF) return;
+    int k = -1;
+    for (int i = 0; snd_playing_queue && i < n_snd_req && k < 0; i++)
+        if (!snd_req[i].used && !snd_req[i].extra && snd_req[i].sfx == sfx && snd_req[i].epan == pan && snd_req[i].evol == vol) k = i;
+    if (k >= 0) snd_req[k].used = 1;
+    dsound_output_override(R32(ch + 4), k >= 0, k >= 0 && snd_req[k].want ? snd_req[k].vol : -10000, k >= 0 ? snd_req[k].pan : 0);
+}
+void f_41d770(void);
+void host_play_sound_queue(void) {   // __thiscall(sound), no stack arguments
+    uint32_t snd = R.ecx;
+    snd_playing_queue = 1;
+    f_41d770();
+    snd_playing_queue = 0;
+    uint32_t tab = snd ? R32(snd + SND_TABLE) : 0;
+    for (int i = 0; tab && i < n_snd_req; i++)
+        if (snd_req[i].extra) dsound_play_own(R32(tab + 72 * (uint32_t)snd_req[i].sfx + 36), snd_req[i].vol, snd_req[i].pan);
+    n_snd_req = 0;
+}
+
 // rendered text, cached by content (numbers change often, so the least recently used entry is reused)
 typedef struct { char key[160]; unsigned tex; int w, h; uint32_t used; } TextTex;
 static TextTex text_cache[48];

@@ -108,5 +108,8 @@ void host_frame_input(void);
 void host_find_target(void);
 void host_call_script(void);
 void host_get_flagman(void);
+void host_play_sound_at(void);
+void host_play_sound_queue(void);
+void host_play_channel(void);
 
 #include "rec_funcs.h"

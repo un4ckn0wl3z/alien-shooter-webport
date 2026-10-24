@@ -149,6 +149,16 @@ game in their own browser at full quality; only the players' input travels betwe
 - **Aliens hunt every player.** The engine's target search only ever looks at player 1's hero for the aliens.
   With guests present the port runs it once per player and keeps the nearest target, so aliens attack whoever
   is closest, guests included.
+- **Sounds from your own camera.** Every client plays every sound the game makes, at the same moment. The
+  engine sets a world sound's volume and stereo pan from its offset to the camera, which while the game updates
+  is the host's on every client. The engine's sound handling feeds back into the game (the queue slot a sound
+  request gets is kept by units, and the channel a sound gets depends on its volume and pan), so on a guest's
+  client it runs unchanged: the port works each request out again from the guest's camera
+  (`host_play_sound_at`), and when the engine plays it (`host_play_channel`) the DirectSound shim mixes that
+  buffer at the guest's volume and pan; the game still reads its own values. A sound the engine left out because
+  the host was too far away is played by the shim on its own (`dsound_play_own`), where the game never sees it.
+  The shim's sound buffer objects come from a fixed pool rather than the game's heap, so how many sounds a
+  client plays never changes the game's memory.
 - **Doors, switches and pickups work for every player.** The level scripts give each world object type a
   function (`F<type>_<event>`: a door, a switch, a medkit, an ammo box, a weapon...) that the engine calls for
   the object, and those functions only check the host's hero, `Flagman(0)`: on its own a guest could not open a
