@@ -8,6 +8,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { loadIcons } = require('./vidicons');
 
 const NW = 10, NI = 12;
 // PlayerItem indices (shop vids 720 + index)
@@ -99,13 +100,13 @@ function loadCatalog(dataDir, langDir, lang) {
   for (let i = 0; i < NW; i++) {
     const w = text('weapon_' + pad(i) + '.txt', true), a = text('ammo_' + pad(i) + '.txt', true);
     if (!w) continue;
-    weapons.push({ i, name: w.name, desc: w.desc, price: tables.weaponPrice[i] || 0,
+    weapons.push({ i, name: w.name, desc: w.desc, price: tables.weaponPrice[i] || 0, icon: 'weapon_' + i, ammoIcon: 'ammo_' + i,
                    ammoName: a ? a.name : '', ammoPrice: tables.ammoPrice[i] || 0, ammoPack: tables.ammoPack[i] || 0 });
   }
   const items = [];
   for (let i = 0; i < NI; i++) {
     const t = text('item_' + (720 + i) + '.txt', i >= LIFE);
-    items.push({ i, name: t ? t.name : 'Item ' + (720 + i), desc: t ? t.desc : '', price: tables.itemPrice[i] || 0,
+    items.push({ i, name: t ? t.name : 'Item ' + (720 + i), desc: t ? t.desc : '', price: tables.itemPrice[i] || 0, icon: 'item_' + i,
                  kind: IMPLANTS.includes(i) ? 'implant' : ARMOUR.includes(i) ? 'armour' : i === LIFE ? 'life' : 'equipment',
                  max: IMPLANTS.includes(i) ? MAX_IMPLANT : i === LIFE ? MAX_LIVES : 1 });
   }
@@ -193,11 +194,22 @@ function init(db, dataDir, langDir) {
                            ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, rev = rev + 1, updated_at = excluded.updated_at`);
   const get = uid => { const r = getQ.get(uid); return r ? { profile: sanitize(JSON.parse(r.data)), rev: r.rev } : { profile: null, rev: 0 }; };
   const put = (uid, p) => { putQ.run(uid, JSON.stringify(p), Date.now()); return get(uid); };
+  // the shop's pictures, from the install's sprite files (vidicons.js), served at /icons/<name>.png
+  const icons = loadIcons(dataDir);
+  console.log(`shop pictures: ${icons.size}`);
   const catalogs = {};
   const catalog = lang => (catalogs[lang] = catalogs[lang] || loadCatalog(dataDir, langDir, lang));
   if (!catalog('en')) console.log(`warning: no game shop data in ${dataDir} (Maps/common_table.lgc); the web shop is off`);
 
   // returns true when it handled the request
+  // GET /icons/<name>.png (behind the site's password like the pages, not the account API)
+  function icon(res, url) {
+    const m = url.pathname.match(/^\/icons\/([a-z0-9_]+)\.png$/), img = m && icons.get(m[1]);
+    if (!img) { res.writeHead(404); res.end(); return true; }
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': img.length, 'Cache-Control': 'public, max-age=86400' });
+    res.end(img);
+    return true;
+  }
   async function api(req, res, url, user, readBody, sendJSON) {
     if (!url.pathname.startsWith('/api/profile') && !url.pathname.startsWith('/api/shop')) return false;
     if (!user) { sendJSON(res, 401, { error: 'Not signed in' }); return true; }
@@ -236,7 +248,7 @@ function init(db, dataDir, langDir) {
     const armour = ARMOUR.findIndex(k => p.items[k] > 0);
     return { weapons: p.weapons, ammo: p.ammo, armour: armour >= 0 ? armour + 1 : 0 };
   }
-  return { api, loadout };
+  return { api, loadout, icon };
 }
 
 module.exports = { init, merge, sanitize };

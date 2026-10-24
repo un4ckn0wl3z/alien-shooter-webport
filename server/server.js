@@ -186,6 +186,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(302, { Location: '/play/?role=guest&' + url.search.slice(1) }); return res.end();
   }
   if (url.pathname === '/inventory') return serveFile(res, WEB_DIR, 'inventory.html');
+  if (url.pathname.startsWith('/icons/')) return inventory.icon(res, url);
   if (['/lobby.html', '/net.js'].includes(url.pathname)) return serveFile(res, WEB_DIR, url.pathname.slice(1));
   res.writeHead(404); res.end('not found');
 });
@@ -343,6 +344,13 @@ wss.on('connection', ws => {
         return broadcastLobby();
       }
       case 'leave': leaveRoom(c); return;
+      case 'close': {      // the host ends its game for everyone now (instead of the 20 s grace a dropped host gets)
+        const r = c.room && rooms.get(c.room);
+        if (!r || c.role !== 'host') return;
+        c.room = null; c.role = null;
+        closeRoom(r, 'The host closed the game');
+        return;
+      }
       case 'net-boot': {   // the host's game is starting: a new session (guests from an earlier one restart)
         const r = c.room && rooms.get(c.room);
         if (!r || c.role !== 'host') return;

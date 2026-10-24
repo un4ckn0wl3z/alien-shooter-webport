@@ -36,6 +36,17 @@
   #coop a { color: var(--accent); }
   #coop .warn { color: var(--warn); }
   kbd { background: var(--panel); border: 1px solid #2a2e34; border-radius: 3px; padding: 0 4px; }
+  #tools #exit { display: none; }
+  #exitdlg { display: none; position: fixed; inset: 0; background: rgba(5, 6, 8, .75); align-items: center;
+             justify-content: center; z-index: 10; }
+  #exitdlg > div { background: var(--panel); border: 1px solid #2a2e34; border-radius: 6px; padding: 18px 20px;
+                   max-width: 380px; display: flex; flex-direction: column; gap: 12px; }
+  #exitdlg b { font-size: 16px; }
+  #exitdlg p { margin: 0; color: var(--muted); }
+  #exitdlg .row { display: flex; gap: 8px; justify-content: flex-end; }
+  #exitdlg button { padding: 7px 14px; border-radius: 4px; border: 1px solid #2a2e34; background: transparent;
+                    color: var(--fg); cursor: pointer; font-size: 13px; }
+  #exitdlg button.go { background: #c0463c; border-color: #c0463c; color: #fff; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -55,7 +66,9 @@
   <div id="help"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · left mouse fire · right mouse move ·
     <kbd>1</kbd>–<kbd>9</kbd> weapons · <kbd>F</kbd> flashlight · <kbd>Esc</kbd> menu. Saves are kept in this browser.</div>
 </div>
-<div id="tools"><button id="fs">Fullscreen</button></div>
+<div id="tools"><button id="exit">Exit</button><button id="fs">Fullscreen</button></div>
+<div id="exitdlg"><div><b id="exittitle"></b><p id="exittext"></p>
+  <div class="row"><button id="exitno"></button><button id="exityes" class="go"></button></div></div></div>
 <div id="coop"></div>
 <script src="/net.js"></script>
 <script>
@@ -135,6 +148,7 @@
     if (!ready || isGuest) return;
     ready = false;
     try { localStorage.setItem('port_lang', lang); } catch (e) {}
+    showExit(lang);
     overlay.style.display = 'none';
     canvas.focus();
     if (isHost) { startHosting(lang); return; }
@@ -188,6 +202,56 @@
     } else done();
   }
   function profileMarkDirty() { Module.ccall('profile_mark_dirty', null, [], []); }
+  // before leaving: what the game saved to the account (end of a level, the shop) goes to the server now
+  function profileFlush() {
+    if (!profile.base) return Promise.resolve();
+    if (profile.busy) return new Promise(function (r) { setTimeout(r, 300); }).then(profileFlush);   // a sync in flight
+    var dirty = false;
+    try { dirty = Module.ccall('profile_take_dirty', 'number', [], []); } catch (e) {}
+    if (!dirty) return Promise.resolve();
+    var now = JSON.parse(Module.ccall('profile_get', 'string', [], []));
+    return Net.api('/api/profile/sync', { base: profile.base, now: now }).catch(function () {});
+  }
+
+  // ---------------------------------------------------------------- exit button
+  // Solo: back to the lobby (saves and the account's inventory written first). Host: closes the game for every
+  // player. Guest: leaves it; the host's game drops its hero. Progress inside a level is not saved, as when
+  // quitting the original game.
+  var exitLang = 'en';
+  function tr(th, en) { return exitLang === 'th' ? th : en; }
+  function showExit(lang) {
+    exitLang = lang === 'th' ? 'th' : 'en';
+    var b = document.getElementById('exit');
+    b.textContent = isHost ? tr('ปิดเซิร์ฟเวอร์', 'Close server') : isGuest ? tr('ออกจากเกม', 'Leave game') : tr('ออกจากเกม', 'Exit game');
+    b.style.display = 'inline-block';
+  }
+  function askExit() {
+    var d = document.getElementById('exitdlg');
+    document.getElementById('exittitle').textContent = isHost ? tr('ปิดเซิร์ฟเวอร์?', 'Close the server?')
+      : isGuest ? tr('ออกจากเกมนี้?', 'Leave this game?') : tr('ออกจากเกม?', 'Exit the game?');
+    document.getElementById('exittext').textContent = isHost
+      ? tr('เกมจะจบสำหรับผู้เล่นทุกคน ความคืบหน้าในด่านที่ยังไม่จบจะไม่ถูกบันทึก',
+           'The game ends for every player. Progress in the current level is not saved.')
+      : isGuest ? tr('คุณจะกลับไปที่ลอบบี้ ส่วนเกมของโฮสต์ยังเล่นต่อได้', 'You go back to the lobby; the host\'s game goes on.')
+      : tr('ความคืบหน้าในด่านที่ยังไม่จบจะไม่ถูกบันทึก', 'Progress in the current level is not saved.');
+    document.getElementById('exitno').textContent = tr('เล่นต่อ', 'Keep playing');
+    document.getElementById('exityes').textContent = isHost ? tr('ปิดเซิร์ฟเวอร์', 'Close server') : tr('ออก', 'Exit');
+    d.style.display = 'flex';
+  }
+  function doExit() {
+    document.getElementById('exityes').disabled = true;
+    if (window.Net && Net.ws && (isHost || isGuest)) Net.send({ t: isHost ? 'close' : 'leave' });
+    var saves = new Promise(function (resolve) {
+      if (isGuest || typeof FS === 'undefined' || !FS.syncfs) return resolve();
+      try { FS.syncfs(false, function () { resolve(); }); } catch (e) { resolve(); }
+    });
+    Promise.all([saves, isGuest ? null : profileFlush()]).then(function () {
+      setTimeout(function () { location.href = '/'; }, 150);   // lets the close/leave message go out
+    });
+  }
+  document.getElementById('exit').addEventListener('click', function (e) { e.stopPropagation(); askExit(); });
+  document.getElementById('exitno').addEventListener('click', function () { document.getElementById('exitdlg').style.display = 'none'; canvas.focus(); });
+  document.getElementById('exityes').addEventListener('click', doExit);
 
   // ---------------------------------------------------------------- online play: shared
   var panel = document.getElementById('coop');
@@ -303,6 +367,7 @@
     if (guest.boot.profile) Module.ccall('profile_set', null, ['string', 'number'], [guest.boot.profile, 1]);   // the host's, read-only
     Module.ccall('coop_net_set_local_name', null, ['string'], [guest.boot.host]);
     Module.callMain(['--lang', guest.boot.lang, '--blood', guest.boot.blood === 'red' ? 'red' : 'green']);   // the host's choice
+    showExit(guest.boot.lang);
     keepRunningInBackground();
     canvas.classList.add('guest');
     canvas.focus();

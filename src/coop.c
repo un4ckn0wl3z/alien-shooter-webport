@@ -299,6 +299,19 @@ static void run_test_script(void) {
             }
         }
         else if (!strcmp(cmd, "time")) host_log("time: [4905FC]=%08x [[4905FC]]=%08x [4905F8]=%f\n", R32(0x4905FCu), R32(0x4905FCu) < GUEST_SIZE ? R32(R32(0x4905FCu)) : 0, F32(0x4905F8u));
+        else if (!strcmp(cmd, "vids")) {    // list sprite types and the file each came from (finds strings in the vid struct)
+            uint32_t app = app_obj(), n = R32(app + 692);
+            for (uint32_t k = 0; k < n && k < 1200; k++) {
+                uint32_t v = R32(app + 696 + 4 * k);
+                if (!v || (x && k != (uint32_t)x)) continue;
+                for (uint32_t o = 0; o < 1300; o += 4) {
+                    uint32_t q = R32(v + o);
+                    if (q > 0x10000 && q < GUEST_SIZE - 64 && strstr((const char *)G + q, ".vid") && strlen((const char *)G + q) < 64) {
+                        host_log("vid %u +%u %s%c", k, o, (const char *)G + q, 10); break;
+                    }
+                }
+            }
+        }
         else if (!strcmp(cmd, "enemies")) {
             uint32_t world = R32(0x00492B6Cu), n = world ? R32(world + 52 + 4) : 0, arr = world ? R32(world + 52 + 12) : 0, alive = 0;
             for (uint32_t k = 0; arr && k < n; k++) {
