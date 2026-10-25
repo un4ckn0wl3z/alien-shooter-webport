@@ -249,7 +249,7 @@
       try { FS.syncfs(false, function () { resolve(); }); } catch (e) { resolve(); }
     });
     Promise.all([saves, isGuest ? null : profileFlush()]).then(function () {
-      setTimeout(function () { location.href = '/'; }, 150);   // lets the close/leave message go out
+      setTimeout(function () { location.href = '/lobby'; }, 150);   // lets the close/leave message go out
     });
   }
   document.getElementById('exit').addEventListener('click', function (e) { e.stopPropagation(); askExit(); });
@@ -267,7 +267,7 @@
       rows.push('<span style="color:' + Net.COLORS[s] + '">P' + (+s + 1) + ' ' + p.name + '</span>' + (p.state ? ' · ' + p.state : ''));
     });
     notes.forEach(function (n) { rows.push('<span class="warn">' + n + '</span>'); });
-    panel.innerHTML = rows.join('<br>') + '<br><a href="/" target="_blank">Lobby</a>';
+    panel.innerHTML = rows.join('<br>') + '<br><a href="/lobby" target="_blank">Lobby</a>';
     panel.style.display = 'block';
   }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -454,7 +454,7 @@
        .on('net-restart', function () { location.reload(); })
        .on('room-closed', function (m) { notes.push(esc(m.reason) + '. The game has ended.'); renderPanel(); })
        .on('error', function (m) { overlay.style.display = 'flex'; statusEl.textContent = m.msg; })
-       .on('auth-failed', function () { location.href = '/'; })
+       .on('auth-failed', function () { location.href = '/lobby'; })
        .on('disconnected', function () { notes.push('Lost the connection to the lobby.'); renderPanel(); });
     // a guest that lost the connection mid-game has missed input, so it starts over (and catches up again)
     Net.connect(function () { if (guest.started) location.reload(); else Net.send({ t: 'join', room: coopRoom }); });

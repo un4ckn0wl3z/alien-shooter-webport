@@ -219,14 +219,15 @@ game in their own browser at full quality; only the players' input travels betwe
   - Inventory: each account's money, weapons, ammo and items, and the web shop (see below).
   - Relay: each room's boot package and input log, relayed to guests over WebSocket. All traffic goes through
     the server, so NAT and firewalls don't matter. Bandwidth is about 5 KB/s per player.
-  - Hosting: it also serves the lobby (`/`) and the web build (`/play/`), which every player runs.
+  - Hosting: it also serves a page to pick the game (`/`), the lobby (`/lobby`) and the web build (`/play/`), which
+    every player runs. With `--as2 <folder>` it also serves an Alien Shooter 2 web build's output folder at `/as2/`.
 
 ```bash
 cd server && npm install
 node server.js --port 8080
 ```
 
-Open http://localhost:8080, register, then either **Create and play** (you host) or **Join** a game in the
+Open http://localhost:8080/lobby, register, then either **Create and play** (you host) or **Join** a game in the
 browser. **Play solo** opens the normal single-player game. The database is `server/data/lobby.sqlite`.
 
 Limits:

@@ -50,7 +50,7 @@
   <span class="note" id="me"></span>
   <span class="spacer"></span>
   <select id="lang"><option value="en">English</option><option value="th">ภาษาไทย</option></select>
-  <a class="btn secondary" href="/">Lobby</a>
+  <a class="btn secondary" href="/lobby">Lobby</a>
   <a class="btn secondary" href="/play/">Play solo</a>
 </header>
 <main>
@@ -73,7 +73,7 @@
 <script>
   'use strict';
   const $ = id => document.getElementById(id);
-  if (!Net.signedIn()) location.href = '/';
+  if (!Net.signedIn()) location.href = '/lobby';
   $('me').textContent = 'Signed in as ' + (Net.username || '');
   let lang = 'en'; try { lang = localStorage.getItem('port_lang') === 'th' ? 'th' : 'en'; } catch (e) {}
   $('lang').value = lang;

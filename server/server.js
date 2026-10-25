@@ -1,9 +1,10 @@
 // Lobby, accounts and co-op signalling server for the Alien Shooter web port (research and educational use only).
 //
-//   node server.js [--port 8080] [--db data/lobby.sqlite] [--game ../build_web/out] [--data ../..]
-//   (--data: your game install, read for the web shop's prices and item names)
+//   node server.js [--port 8080] [--db data/lobby.sqlite] [--game ../build_web/out] [--data ../..] [--as2 dir]
+//   (--data: your game install, read for the web shop's prices and item names; --as2: the Alien Shooter 2 web
+//   build's output folder, served at /as2/)
 //
-// - Serves the lobby (/) and the web build (/play/), which every player runs.
+// - Serves a page to pick the game (/), the lobby (/lobby) and the web build (/play/), which every player runs.
 // - Accounts in SQLite (node:sqlite): scrypt-hashed passwords, random session tokens, match history.
 // - WebSocket hub at /ws: presence (online players), rooms (server browser, max 4 players, join at any time)
 //   and the online play relay. Every player runs the whole game; the host's page sends a boot package (its
@@ -26,6 +27,7 @@ const DB_PATH = path.resolve(__dirname, opt('db', 'data/lobby.sqlite'));
 const GAME_DIR = path.resolve(__dirname, opt('game', '../build_web/out'));
 const WEB_DIR = path.resolve(__dirname, '../web');
 const DATA_DIR = path.resolve(__dirname, opt('data', '../..'));
+const AS2_DIR = opt('as2', '') ? path.resolve(__dirname, opt('as2', '')) : '';
 const MAX_PLAYERS = 4;
 
 // ---------------------------------------------------------------- database
@@ -110,8 +112,11 @@ function serveFile(res, root, rel) {
   if (!file.startsWith(root)) { res.writeHead(403); return res.end(); }
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) { res.writeHead(404); return res.end('not found'); }
+    // revalidated on every load, so an unchanged file (the game data packages are hundreds of MB) isn't sent again
+    const etag = '"' + st.size.toString(36) + '-' + Math.floor(st.mtimeMs).toString(36) + '"';
+    if (res.req && res.req.headers['if-none-match'] === etag) { res.writeHead(304, { ETag: etag }); return res.end(); }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
-                         'Content-Length': st.size, 'Cache-Control': 'no-cache' });
+                         'Content-Length': st.size, 'Cache-Control': 'no-cache', ETag: etag });
     fs.createReadStream(file).pipe(res);
   });
 }
@@ -184,7 +189,13 @@ async function api(req, res, url) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname.startsWith('/api/')) return api(req, res, url);
-  if (url.pathname === '/' ) return serveFile(res, WEB_DIR, 'lobby.html');
+  if (url.pathname === '/' ) return serveFile(res, WEB_DIR, 'home.html');
+  if (url.pathname === '/lobby') return serveFile(res, WEB_DIR, 'lobby.html');
+  if (url.pathname === '/as2' ) { res.writeHead(302, { Location: '/as2/' + url.search }); return res.end(); }
+  if (url.pathname.startsWith('/as2/')) {
+    if (!AS2_DIR) { res.writeHead(404); return res.end('not installed'); }
+    return serveFile(res, AS2_DIR, url.pathname.slice(5) || 'index.html');
+  }
   if (url.pathname === '/play' ) { res.writeHead(302, { Location: '/play/' + url.search }); return res.end(); }
   if (url.pathname.startsWith('/play/')) return serveFile(res, GAME_DIR, url.pathname.slice(6) || 'index.html');
   if (url.pathname === '/guest.html') {   // old guest viewer links: everyone plays in the game page now

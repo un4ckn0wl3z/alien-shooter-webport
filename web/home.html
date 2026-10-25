@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alien Shooter Web Ports</title>
+<style>
+  :root { --bg: #0b0c0e; --panel: #15171b; --line: #262a30; --fg: #d8dbe0; --muted: #808792; --accent: #6fbf3f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .06em; text-transform: uppercase; }
+  header .spacer { flex: 1; }
+  .note { color: var(--muted); font-size: 12px; }
+  main { max-width: 900px; margin: 0 auto; padding: 28px 16px; }
+  .intro { color: var(--muted); margin: 0 0 22px; }
+  .games { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .game { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 20px; display: flex; flex-direction: column; gap: 10px;
+          text-decoration: none; color: inherit; transition: border-color .15s; }
+  .game:hover, .game:focus-visible { border-color: var(--accent); outline: none; }
+  .game h2 { margin: 0; font-size: 20px; letter-spacing: .04em; }
+  .game .year { color: var(--muted); font-size: 12px; }
+  .game ul { margin: 0; padding-left: 18px; color: var(--fg); }
+  .game .go { margin-top: auto; align-self: flex-start; background: var(--accent); color: #0b0c0e; border-radius: 4px; padding: 7px 16px; font-weight: 600; }
+  .tag { font-size: 11px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); align-self: flex-start; }
+  .tag.ok { color: var(--accent); border-color: #3d5c2a; }
+  button.lang { background: transparent; color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+  footer { max-width: 900px; margin: 0 auto 30px; padding: 0 16px; color: var(--muted); font-size: 12px; }
+  [data-th] { display: none; }
+  body.th [data-th] { display: revert; }
+  body.th [data-en] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Alien Shooter <span data-en>web ports</span><span data-th>บนเว็บ</span></h1>
+  <span class="note" data-en>Research and educational build. Bring your own copy of the games.</span>
+  <span class="note" data-th>เพื่อการศึกษาและวิจัยเท่านั้น ผู้เล่นต้องมีเกมลิขสิทธิ์ของตัวเอง</span>
+  <span class="spacer"></span>
+  <button class="lang" id="lang">ไทย / English</button>
+</header>
+<main>
+  <p class="intro" data-en>Pick a game. Both run entirely in your browser, recompiled from the original Windows games.</p>
+  <p class="intro" data-th>เลือกเกมที่จะเล่น ทั้งสองเกมรันในเบราว์เซอร์ทั้งหมด แปลงมาจากเกม Windows ต้นฉบับ</p>
+  <div class="games">
+    <a class="game" href="/lobby">
+      <span class="tag ok" data-en>Solo and online co-op</span><span class="tag ok" data-th>เล่นคนเดียวและออนไลน์ร่วมกัน</span>
+      <h2>Alien Shooter</h2>
+      <span class="year">2003 · Sigma Team</span>
+      <ul data-en><li>Online co-op for up to 4 players</li><li>Accounts, server browser, web shop</li><li>Thai or English text</li></ul>
+      <ul data-th><li>ออนไลน์ร่วมกันได้สูงสุด 4 คน</li><li>บัญชีผู้ใช้ ห้องเกม ร้านค้าบนเว็บ</li><li>ข้อความภาษาไทยหรืออังกฤษ</li></ul>
+      <span class="go" data-en>Open lobby</span><span class="go" data-th>เข้าลอบบี้</span>
+    </a>
+    <a class="game" href="/as2/">
+      <span class="tag" data-en>Solo · co-op in progress</span><span class="tag" data-th>เล่นคนเดียว · โหมดออนไลน์กำลังพัฒนา</span>
+      <h2>Alien Shooter 2</h2>
+      <span class="year">Reloaded · Sigma Team</span>
+      <ul data-en><li>The full campaign, single player</li><li>Thai or English text, blood colour option</li><li>About 600 MB of game data on first load</li></ul>
+      <ul data-th><li>แคมเปญเต็ม เล่นคนเดียว</li><li>ข้อความภาษาไทยหรืออังกฤษ เลือกสีเลือดได้</li><li>โหลดข้อมูลเกมประมาณ 600 MB ครั้งแรก</li></ul>
+      <span class="go" data-en>Play</span><span class="go" data-th>เล่น</span>
+    </a>
+  </div>
+</main>
+<footer>
+  <span data-en>Not affiliated with or endorsed by Sigma Team. A hobby research project; the games belong to their owners.</span>
+  <span data-th>ไม่เกี่ยวข้องกับ Sigma Team เป็นโปรเจกต์ศึกษาส่วนตัว ลิขสิทธิ์เกมเป็นของเจ้าของ</span>
+</footer>
+<script>
+  (function () {
+    var th = false;
+    try { th = (localStorage.getItem('home.lang') || (navigator.language || '').slice(0, 2)) === 'th'; } catch (e) {}
+    function apply() { document.body.classList.toggle('th', th); document.documentElement.lang = th ? 'th' : 'en'; }
+    apply();
+    document.getElementById('lang').onclick = function () {
+      th = !th; apply();
+      try { localStorage.setItem('home.lang', th ? 'th' : 'en'); } catch (e) {}
+    };
+  })();
+</script>
+</body>
+</html>
