@@ -55,7 +55,7 @@
   <span id="me" class="note"></span>
   <a class="btn secondary" href="/inventory" id="invlink" hidden>Inventory and shop</a>
   <a class="btn secondary" href="/">Games</a>
-  <a class="btn secondary" href="/play/">Play solo</a>
+  <a class="btn secondary" href="/play/" id="sololink">Play solo</a>
   <button id="logout" class="secondary" hidden>Sign out</button>
 </header>
 
@@ -124,6 +124,16 @@
 <script src="/net.js"></script>
 <script>
   const $ = id => document.getElementById(id);
+  // The same lobby serves both games: at /lobby Alien Shooter, at /as2/lobby Alien Shooter 2 (its rooms only,
+  // its game page; no level choice or account inventory there yet).
+  const GAME = location.pathname.startsWith('/as2') ? 'as2' : 'as1';
+  const PLAY = GAME === 'as2' ? '/as2/' : '/play/';
+  if (GAME === 'as2') {
+    document.title = 'Alien Shooter 2 Co-op Lobby';
+    document.querySelector('header h1').textContent = 'Alien Shooter 2 co-op';
+    $('sololink').href = PLAY;
+    $('room-start').parentElement.hidden = true;
+  }
   let mode = 'login';
   function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function setMode(m) {
@@ -171,17 +181,18 @@
     $('online-count').textContent = '(' + m.online.length + ')';
     $('online').innerHTML = m.online.map(u => '<li><span><span class="dot"></span>' + esc(u.name) + '</span><small>' + esc(u.status) + '</small></li>').join('')
       || '<li class="empty">Nobody else is online.</li>';
-    $('rooms-empty').hidden = m.rooms.length > 0;
-    $('rooms').innerHTML = m.rooms.map(r => {
+    const rooms = m.rooms.filter(r => (r.game || 'as1') === GAME);
+    $('rooms-empty').hidden = rooms.length > 0;
+    $('rooms').innerHTML = rooms.map(r => {
       const full = r.players.length >= r.max, mine = r.host === Net.username;
-      const action = mine ? '<a class="btn secondary" href="/play/?room=' + r.id + '&role=host">Resume hosting</a>'
+      const action = mine ? '<a class="btn secondary" href="' + PLAY + '?room=' + r.id + '&role=host">Resume hosting</a>'
                           : '<button data-join="' + r.id + '"' + (full ? ' disabled' : '') + '>' + (full ? 'Full' : 'Join') + '</button>';
       return '<tr><td>' + esc(r.name) + (r.start ? '<span class="start-at">' + esc(startLabel(r.start)) + '</span>' : '') + '</td><td>' + esc(r.host) + '</td><td class="num players">' +
         r.players.map((p, i) => '<span style="color:' + Net.COLORS[i] + '">' + esc(p) + '</span>').join('') +
         ' <span class="badge">' + r.players.length + '/' + r.max + '</span></td><td><span class="badge ' + r.status + '">' +
         esc(r.status) + '</span></td><td>' + action + '</td></tr>';
     }).join('');
-    document.querySelectorAll('[data-join]').forEach(b => b.onclick = () => { location.href = '/play/?room=' + b.dataset.join + '&role=guest'; });
+    document.querySelectorAll('[data-join]').forEach(b => b.onclick = () => { location.href = PLAY + '?room=' + b.dataset.join + '&role=guest'; });
   }
   async function loadRecent() {
     try {
@@ -194,19 +205,19 @@
     } catch (e) {}
   }
   function enterLobby() {
-    $('auth').hidden = true; $('lobby').hidden = false; $('logout').hidden = false; $('invlink').hidden = false;
+    $('auth').hidden = true; $('lobby').hidden = false; $('logout').hidden = false; $('invlink').hidden = GAME !== 'as1';
     $('me').textContent = 'Signed in as ' + Net.username;
     $('room-name').placeholder = Net.username + "'s game";
     Net.on('lobby', renderLobby)
        .on('auth-failed', () => { Net.logout(); location.reload(); })
-       .on('created', m => { location.href = '/play/?room=' + m.room + '&role=host'; })   // the room knows where it starts
+       .on('created', m => { location.href = PLAY + '?room=' + m.room + '&role=host'; })   // the room knows where it starts
        .on('error', m => alert(m.msg));
     Net.connect(() => Net.send({ t: 'lobby' }));
     loadRecent(); setInterval(loadRecent, 15000);
   }
   $('create').onsubmit = e => {
     e.preventDefault();
-    Net.send({ t: 'create', name: $('room-name').value, max: Number($('room-max').value), start: startSpec() });
+    Net.send({ t: 'create', game: GAME, name: $('room-name').value, max: Number($('room-max').value), start: GAME === 'as1' ? startSpec() : '' });
   };
 
   // where a new game starts: the game's main menu, or straight into a level (the game's --start option). The list
@@ -232,7 +243,7 @@
     if (lastLobby) renderLobby(lastLobby);    // room labels with the mission names
   }
   $('solo').onclick = () => { const s = startSpec(); location.href = '/play/' + (s ? '?start=' + s : ''); };
-  loadLevels();
+  if (GAME === 'as1') loadLevels();
   if (Net.signedIn()) enterLobby(); else { $('auth').hidden = false; setMode('login'); }
 </script>
 </body>

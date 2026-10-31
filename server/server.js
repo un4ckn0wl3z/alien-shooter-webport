@@ -190,7 +190,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname.startsWith('/api/')) return api(req, res, url);
   if (url.pathname === '/' ) return serveFile(res, WEB_DIR, 'home.html');
-  if (url.pathname === '/lobby') return serveFile(res, WEB_DIR, 'lobby.html');
+  if (url.pathname === '/lobby' || url.pathname === '/as2/lobby') return serveFile(res, WEB_DIR, 'lobby.html');
   if (url.pathname === '/as2' ) { res.writeHead(302, { Location: '/as2/' + url.search }); return res.end(); }
   if (url.pathname.startsWith('/as2/')) {
     if (!AS2_DIR) { res.writeHead(404); return res.end('not installed'); }
@@ -227,7 +227,7 @@ function roomList() {
   return [...rooms.values()].map(r => ({
     id: r.id, name: r.name, host: r.hostUser.username, max: r.max, status: r.status,
     players: [r.hostUser.username, ...[...r.players.values()].map(p => p.user.username)],
-    started: r.created, start: r.start,
+    started: r.created, start: r.start, game: r.game,
   }));
 }
 // A desync is saved for debugging: the room's boot package and every input bundle so far, which replay the game
@@ -341,8 +341,9 @@ wss.on('connection', ws => {
         const max = Math.min(MAX_PLAYERS, Math.max(2, Number(m.max) || MAX_PLAYERS));
         const id = crypto.randomBytes(4).toString('hex');
         const match = Number(q.addMatch.run(name, c.user.id, now()).lastInsertRowid);
-        const start = levels.check(levelList, m.start);     // '' = the game's main menu
-        rooms.set(id, { id, name, hostUser: c.user, hostConn: null, max, start, status: 'starting', players: new Map(),
+        const game = m.game === 'as2' ? 'as2' : 'as1';         // Alien Shooter 2 rooms start at its main menu
+        const start = game === 'as1' ? levels.check(levelList, m.start) : '';     // '' = the game's main menu
+        rooms.set(id, { id, name, game, hostUser: c.user, hostConn: null, max, start, status: 'starting', players: new Map(),
                         match, peak: 1, created: now(), boot: null, log: [], logBytes: 0, logFrames: 0 });
         send(c, { t: 'created', room: id, start });
         return broadcastLobby();
@@ -375,7 +376,7 @@ wss.on('connection', ws => {
         // the guest gets the game so far before the host announces it, so the bundle carrying its join
         // event reaches it live
         syncGuest(r, r.players.get(slot));
-        r.players.get(slot).loadout = inventory.loadout(c.user.id);
+        r.players.get(slot).loadout = r.game === 'as1' ? inventory.loadout(c.user.id) : null;   // AS2: no account inventory yet
         send(clients.get(r.hostConn), { t: 'guest-join', peer: c.id, slot, name: c.user.username, loadout: r.players.get(slot).loadout });
         return broadcastLobby();
       }
