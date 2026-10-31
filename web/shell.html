@@ -322,7 +322,7 @@
          hostInput(m.slot, m.f, m.x, m.y, m.c, m.k);
          if (players[m.slot] && players[m.slot].state) { players[m.slot].state = ''; renderPanel(); }
        })
-       .on('desync', function (m) { notes.push(esc(m.name) + ' went out of sync at frame ' + m.frame); renderPanel(); })
+       .on('desync', function (m) { notes.push(esc(m.name) + ' went out of sync at frame ' + m.frame + '; their game rejoins and catches up'); renderPanel(); })
        .on('error', function (m) { notes.push('Online: ' + esc(m.msg)); renderPanel(); })
        .on('disconnected', function () { panel.dataset.title = 'Lobby connection lost, reconnecting…'; renderPanel(); });
     Net.connect(function () { Net.send({ t: 'host', room: coopRoom }); });
@@ -392,10 +392,22 @@
       canvas.focus();
     }
   };
+  // Out of sync: rejoin, which replays the host's game from its start (fast and muted) and so catches up in the
+  // same state. If that ends out of sync again at the same frame, replaying can't fix it, so don't loop.
   Module.onNetDesync = function (frame) {
-    notes.push('Out of sync with the host at frame ' + frame + '. Reload to rejoin.');
-    renderPanel();
     Net.send({ t: 'desync', frame: frame });
+    var key = 'port_resync_' + coopRoom, last = null;
+    try { last = JSON.parse(sessionStorage.getItem(key) || 'null'); } catch (e) {}
+    if (last && Math.abs(last.frame - frame) <= 60) {
+      notes.push('Out of sync with the host again at frame ' + frame + '; rejoining did not help. The game goes on, ' +
+                 'but what you see may differ from the host.');
+      renderPanel();
+      return;
+    }
+    try { sessionStorage.setItem(key, JSON.stringify({ frame: frame, at: Date.now() })); } catch (e) {}
+    notes.push('Out of sync with the host at frame ' + frame + '. Resyncing…');
+    renderPanel();
+    setTimeout(function () { location.reload(); }, 800);
   };
   Module.netSendInput = function (f, x, y, c, k) { Net.send({ t: 'input', f: f, x: x, y: y, c: c, k: k }); };
 

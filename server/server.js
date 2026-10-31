@@ -230,6 +230,25 @@ function roomList() {
     started: r.created, start: r.start,
   }));
 }
+// A desync is saved for debugging: the room's boot package and every input bundle so far, which replay the game
+// exactly (tools/replay_desync.py runs them in the native build). Kept: the 20 newest, one per room/player/frame.
+const DESYNC_DIR = path.join(__dirname, 'data', 'desync');
+function saveDesync(r, c, frame) {
+  if (!r.boot || !r.log.length) return;
+  try {
+    fs.mkdirSync(DESYNC_DIR, { recursive: true });
+    const slot = [...r.players].find(([, p]) => p.conn === c.id)?.[0] ?? 0;
+    const base = `${Date.now()}-${r.id}-${String(c.user.username).replace(/[^\w.-]/g, '_')}-s${slot}-f${frame}`;
+    if (fs.readdirSync(DESYNC_DIR).some(f => f.includes(`-${r.id}-`) && f.includes(`-s${slot}-f${frame}.`))) return;
+    fs.writeFileSync(path.join(DESYNC_DIR, base + '.boot.json'), r.boot);
+    fs.writeFileSync(path.join(DESYNC_DIR, base + '.log.bin'), Buffer.concat(r.log));
+    const files = fs.readdirSync(DESYNC_DIR).filter(f => f.endsWith('.boot.json')).sort();
+    for (const f of files.slice(0, Math.max(0, files.length - 20))) {
+      fs.rmSync(path.join(DESYNC_DIR, f), { force: true });
+      fs.rmSync(path.join(DESYNC_DIR, f.replace('.boot.json', '.log.bin')), { force: true });
+    }
+  } catch (e) { console.log('desync capture failed:', e.message); }
+}
 function send(c, msg) { if (c && c.ws.readyState === 1) c.ws.send(JSON.stringify(msg)); }
 
 // ---------------------------------------------------------------- online play relay
@@ -393,6 +412,7 @@ wss.on('connection', ws => {
         const r = c.room && rooms.get(c.room);
         if (!r) return;
         console.log(`room ${r.name}: ${c.user.username} desynced at frame ${m.frame | 0}`);
+        saveDesync(r, c, m.frame | 0);
         return send(clients.get(r.hostConn), { t: 'desync', name: c.user.username, frame: m.frame | 0 });
       }
       case 'lobby': return send(c, { t: 'lobby', online: onlineUsers(), rooms: roomList() });

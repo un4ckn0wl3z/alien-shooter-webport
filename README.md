@@ -187,6 +187,17 @@ game in their own browser at full quality; only the players' input travels betwe
     camera in a pass whose guest memory writes are undone afterwards (page-level copy-on-write).
   - Every 60th frame the host puts a checksum of the game state into the bundle; a guest that computes a
     different value reports a desync.
+  - The account inventory overlay (`src/profile.c`) on a guest holds the host's inventory read-only, but it still
+    takes the game's own writes (money and ammo at a level's end, the host's shop purchases): the next level equips
+    the host's hero from those values on every client. (Ignoring them made every online game go out of sync at the
+    start of the second level.)
+- **Resync.** A guest that goes out of sync rejoins on its own: it reloads, gets the boot package again and
+    replays the host's game from its start, fast and muted, which brings it back to the same state. If it goes out
+    of sync again at the same frame, replaying can't help, so it stops trying and says so. The server saves each
+    desync (`server/data/desync/`: the boot package and every input bundle, the 20 newest), and
+    `python tools/replay_desync.py server/data/desync/<name>.boot.json` replays it in the native build as that
+    player, so a desync found online can be debugged here. `PORT_PROFILE_RO=1` (with `PORT_PROFILE`) runs a native
+    test with a guest's read-only inventory.
 - **Own camera and HUD.** Each client draws its own player's camera. A guest sees the game's own status bar with
   their own values: inside the guest's render pass, whose writes are undone afterwards, the port sets the bar's
   sprites the way the level script's `DrawStateBar` (`Maps/common_statebar.lgc`) would for the guest's hero

@@ -55,11 +55,14 @@ int profile_reg_get(const char *keypath, const char *name, char *out, int outsz)
     return 1;
 }
 void profile_reg_set(const char *keypath, const char *name, const char *data) {
-    if (!active || readonly || !is_game_key(keypath) || in_main_menu()) return;
+    // An online guest's copy of the host's inventory (readonly) takes the game's writes like the host's does, or
+    // the next level would start from other values on that client (a desync); it is just never synced to an
+    // account.
+    if (!active || !is_game_key(keypath) || in_main_menu()) return;
     int k = key_index(name);
     if (k < 0) return;
     int32_t v = (int32_t)atol(data);
-    if (v != val[k]) { host_log("profile: %s %d -> %d (%s)%c", name, val[k], v, g_current_map, 10); val[k] = v; dirty = 1; }
+    if (v != val[k]) { host_log("profile: %s %d -> %d (%s)%c", name, val[k], v, g_current_map, 10); val[k] = v; if (!readonly) dirty = 1; }
 }
 
 // how much ammo each weapon holds (VID_AMMO, as 0x43A200 computes it), read without running game code
@@ -142,5 +145,5 @@ PROFILE_EXPORT const char *profile_get(void) {
 // native test: PORT_PROFILE='{"money":..,"weapons":[..],..}' plays with that account inventory
 void profile_init(void) {
     const char *p = getenv("PORT_PROFILE");
-    if (p && *p) profile_set(p, 0);
+    if (p && *p) profile_set(p, getenv("PORT_PROFILE_RO") != NULL);   // _RO: as an online guest holds the host's
 }
