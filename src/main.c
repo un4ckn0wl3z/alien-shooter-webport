@@ -100,29 +100,48 @@ static void game_exit(void) {
 // as one bundle). A guest runs a frame for each bundle received: when more than a few are waiting (joining
 // late, or after a hiccup) it simulates them without drawing, within a time budget per animation frame.
 static int background;      // called from the page's worker timer: ticks may be far apart, so catch up more
+// Pacing is what makes online play feel smooth or not:
+// - a tick whose time is within 2 ms of a frame counts as one, so a 60 Hz display runs exactly one frame per
+//   animation frame instead of 0, 2, 1, 0, 2 when the browser's timing jitters;
+// - in the foreground at most two frames run per animation frame and time beyond that is dropped (the game
+//   slows down a little in a heavy scene): a burst of several heavy frames blocks the page long enough to starve
+//   the audio callback, which runs on the same thread, and shows as a jump;
+// - a guest keeps a cushion of a few bundles against network jitter: after running dry it waits for three before
+//   going on, takes an extra frame when more than six wait, and only far behind (joining, a long hiccup)
+//   simulates without drawing.
+static int paced_frames(int max) {
+    static double last, acc;
+    const double F = 1000.0 / 60;
+    double now = emscripten_get_now();
+    if (!last) last = now;
+    acc += now - last; last = now;
+    double cap = background ? 1000 : max * F;
+    if (acc > cap) acc = cap;
+    int n = 0;
+    while (acc >= F - 2.0 && n < (background ? 60 : max)) { acc -= F; n++; }
+    return n;
+}
 static int net_frames(void) {
     if (net_mode == NET_HOST) {
-        static double last, acc;
-        double now = emscripten_get_now();
-        if (!last) last = now;
-        acc += now - last; last = now;
-        if (acc > (background ? 1000 : 250)) acc = background ? 1000 : 250;
-        int n = 0;
-        while (acc >= 1000.0 / 60 && n < (background ? 60 : 4)) { acc -= 1000.0 / 60; n++; }
+        int n = paced_frames(2);
         for (int i = 0; i < n; i++) if (tact_once()) return 1;
         return 0;
     }
+    static int dry;
     double t0 = emscripten_get_now();
-    while (net_pending() > 3 && emscripten_get_now() - t0 < 25) {
+    if (net_pending() > 30) {
         net_skip_render = 1;
+        while (net_pending() > 6 && emscripten_get_now() - t0 < 25) if (tact_once()) return 1;
+        net_skip_render = 0;
+    }
+    int n = paced_frames(2);
+    if (net_pending() > 6 && n < 2) n++;
+    if (net_pending() == 0) dry = 1;
+    if (dry && net_pending() < 3 && !background) n = 0;
+    for (int i = 0; i < n && net_pending() > 0; i++) {
+        dry = 0;
         if (tact_once()) return 1;
     }
-    net_skip_render = net_pending() > 3;
-    for (int i = 0; i < 2 && net_pending() > 0; i++) {
-        if (tact_once()) return 1;
-        if (net_pending() < 2) break;
-    }
-    net_skip_render = 0;
     EM_ASM({ if (Module.onNetStatus) Module.onNetStatus($0, $1); }, net_pending(), net_tact());
     return 0;
 }

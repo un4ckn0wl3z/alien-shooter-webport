@@ -439,6 +439,7 @@ static void control_wrapper(void) {
 void coop_set_input(int slot, const CoopInput *in) { if (slot > 0 && slot < COOP_MAX_PLAYERS) slots[slot].in = *in; }
 // native online test: a test bot's input (walk, aim at the nearest alien and fire), cursor in world
 // coordinates, so it travels in the bundles like a real guest's; returns 0 when slot s isn't a bot
+int coop_bots(void) { return test_mode != 0; }
 int coop_bot_input(int s, uint32_t *flags, float *wx, float *wy) {
     uint32_t h = s > 0 && s < COOP_MAX_PLAYERS ? flagman(s) : 0;
     if (!test_mode || !h || !slots[s].active) return 0;

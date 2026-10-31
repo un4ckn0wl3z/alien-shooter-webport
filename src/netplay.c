@@ -193,9 +193,11 @@ void host_frame_input(void) {
         for (int s = 1; s < COOP_MAX_PLAYERS; s++) {
             NetInput *g = &latest[s];
             uint32_t f; float wx, wy;
-            net_stack_save();
-            if (coop_bot_input(s, &f, &wx, &wy)) { g->flags = f; g->wx = wx; g->wy = wy; }   // native test bots
-            net_stack_restore();
+            if (coop_bots()) {                  // native test bots (the stack copies cost 1 MB per player)
+                net_stack_save();
+                if (coop_bot_input(s, &f, &wx, &wy)) { g->flags = f; g->wx = wx; g->wy = wy; }
+                net_stack_restore();
+            }
             b.guest[s - 1] = *g;
             g->chr = g->key = 0;
         }

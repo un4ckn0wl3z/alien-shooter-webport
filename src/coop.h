@@ -23,6 +23,7 @@ int coop_label_pos(int player, float *x, float *y, int *hp_percent);
 void coop_draw_overlay(void);
 void coop_set_input_world(int slot, uint32_t flags, float wx, float wy, uint32_t chr, uint32_t key);
 void coop_view_camera(int slot, float *x, float *y);
+int coop_bots(void);
 int coop_bot_input(int slot, uint32_t *flags, float *wx, float *wy);
 void net_host_join(int slot, const char *name, const char *loadout);   // netplay.c
 void coop_set_loadout(int slot, uint32_t weapons, uint32_t armour, const int32_t *ammo);

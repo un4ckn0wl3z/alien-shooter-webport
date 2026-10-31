@@ -40,7 +40,7 @@ static void unlock_audio(void) { if (dev) SDL_UnlockAudioDevice(dev); }
 
 // Online play: the game must read the same buffer positions and status on every client, so it sees them
 // advance with the game clock instead of the audio device; playback is pulled back to that position whenever
-// the two drift apart by more than 150 ms.
+// the two drift apart by more than 300 ms (a looping buffer's positions compared across its wrap).
 static uint32_t frame_bytes(const SBuf *b) { return (uint32_t)(b->channels * b->bits / 8); }
 static void net_advance(SBuf *b) {
     if (net_mode == NET_OFF) return;
@@ -58,7 +58,13 @@ static void net_advance(SBuf *b) {
 static void net_follow(SBuf *b) {
     if (net_mode == NET_OFF || !b->vplaying) return;
     double d = b->pos - b->vpos;
-    if (d > b->freq * 0.15 || d < -b->freq * 0.15) { lock_audio(); b->pos = b->vpos; b->playing = 1; unlock_audio(); }
+    if (b->looping && b->size) {          // a looping buffer (a music stream): one of the two may have wrapped already
+        double frames = (double)(b->size / frame_bytes(b));
+        d = fmod(d, frames);
+        if (d > frames / 2) d -= frames; else if (d < -frames / 2) d += frames;
+    }
+    // 300 ms: on the web the audio callback consumes ~93 ms at a time and runs late behind long frames
+    if (d > b->freq * 0.3 || d < -b->freq * 0.3) { lock_audio(); b->pos = b->vpos; b->playing = 1; unlock_audio(); }
 }
 
 static SBuf *getb(uint32_t g) {
@@ -139,7 +145,8 @@ void audio_init(void) {
     memset(&want, 0, sizeof want);
     want.freq = MIX_RATE; want.format = AUDIO_S16SYS; want.channels = 2;
 #ifdef __EMSCRIPTEN__
-    want.samples = 2048;
+    // the web callback runs on the main thread between game frames, so it needs room for a slow frame (~93 ms)
+    want.samples = 4096;
 #else
     want.samples = 1024;
 #endif
